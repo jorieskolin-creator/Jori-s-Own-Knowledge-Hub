@@ -6,6 +6,7 @@ const INTERNAL_REFERENCE=/\b(?:src|doc|chunk)-\d{2,}(?:-[a-z]*\d+)*\b/iu;
 const ENTITY_PAIR=/(?<![\p{L}\p{N}_])\p{Lu}\p{Ll}{1,}(?:[’'-]\p{Lu}?\p{Ll}+)?[ \t]+\p{Lu}\p{Ll}{1,}(?![\p{L}\p{N}_])/gu;
 const ENTITY_SUFFIX=/(?:^|\W)[\p{L}\p{N}._-]+\s+(?:oyj?|abp?|ltd|inc|llc|corp|gmbh|plc)\b/iu;
 const PROPER_WORD=/(?<![\p{L}\p{N}_])(?:[\p{Lu}][\p{Ll}]{2,}|[\p{Ll}]+[\p{Lu}][\p{L}]+|[\p{Lu}]{3,})(?![\p{L}\p{N}_])/gu;
+const SOLUTION_NAMES=/\b(?:FinOps(?: Assessment)? Engine|(?:LZ|Landing Zone) Assessment Engine|Solution Assurance Engine|AI Transformation Readiness Engine|Continuous Solution Creation Flow|KB Document Creator|The Scanner|Modernization Simulator|RFP Orchestrator)\b/gi;
 const SAFE_WORDS=new Set('AI API CO2 CSCF CSV DOCX EU EUC GDPR HTML ICT IT JSON KPI LLM LZ MCP OCR PDF PII PR RFP SaaS SecOps SRE TTL URL UX FinOps GenAI DevOps Knowledge Hub Generate Ground Govern Governance Data Cloud Model Level Landing Zone Public Private Word Helsinki Shaping Demand Validated Proposal Signal Agentic Flow Evolving Modernization Concept Value Creation Flywheel'.split(' '));
 const FRAMEWORK_PREFIXES=new Set(['At','For','From','In','To','With','Compare','Define','Describe','Explain','Summarize']);
 const SOURCE_POINTER=/(?:\b(?:public|private):|(?:^|\s)[\w.%/-]+\.(?:pdf|html?|docx)\b|\b06-personal\b)/iu;
@@ -31,13 +32,13 @@ function explicitIdentifier(text,terms=deniedTerms()){
   const lower=value.toLowerCase();
   return CONTACT.test(value)||SOURCE_POINTER.test(value)||SECRETS.test(value)||IDENTIFIER.test(value)||INTERNAL_REFERENCE.test(value)||ENTITY_SUFFIX.test(value)||
     terms.some(term=>lower.includes(term))||
-    [...value.matchAll(ENTITY_PAIR)].some(match=>{
+    [...value.replace(SOLUTION_NAMES,'solution').matchAll(ENTITY_PAIR)].some(match=>{
       const [first,second]=match[0].split(/\s+/);
       return !SAFE_WORDS.has(second)||(!SAFE_WORDS.has(first)&&!FRAMEWORK_PREFIXES.has(first));
     });
 }
 function ambiguousName(text){
-  const value=normalized(text);
+  const value=normalized(text).replace(SOLUTION_NAMES,'solution');
   return [...value.matchAll(PROPER_WORD)].some(match=>{
     if(SAFE_WORDS.has(match[0]))return false;
     if(/[\p{Lu}]/u.test(match[0].slice(1)))return true;

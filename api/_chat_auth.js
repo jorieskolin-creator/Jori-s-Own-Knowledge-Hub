@@ -5,11 +5,13 @@ const ROLE='Full_Access_Chat';
 const COOKIE='__Host-kh_chat';
 const SESSION_MS=30*60*1000;
 
-function protectedConfig(){
-  const password=process.env.FULL_ACCESS_CHAT_PASSWORD;
+function protectedConfig(guest=false){
+  const password=guest?process.env.GUEST_CHAT_PASSWORD:process.env.FULL_ACCESS_CHAT_PASSWORD;
   const secret=process.env.SESSION_SECRET;
   if(!password||!secret||secret.length<32)throw Error('Chat credentials unavailable');
-  const key=createHmac('sha256',secret).update('knowledge-hub-chat-v1\0').update(password).digest();
+  if(guest&&(password===process.env.GUEST_PASSWORD||password===process.env.ADMIN_PASSWORD))
+    throw Error('Guest Chat requires a separate password');
+  const key=createHmac('sha256',secret).update(guest?'knowledge-hub-guest-chat-v1\0':'knowledge-hub-chat-v1\0').update(password).digest();
   return {password,key};
 }
 function digest(value){return createHash('sha256').update(value).digest();}
@@ -61,14 +63,14 @@ async function login(req,password,state,config){
     }
     const session={id:randomUUID(),role:ROLE,exp:now+SESSION_MS};
     data['session:'+session.id]={until:session.exp};
-    return {value:{token:tokenFor(session,config.key)}};
+    return {value:{token:tokenFor(session,config.key),expiresAt:session.exp}};
   });
 }
 async function activeSession(req,state,key){
   const session=claims(req,key);
   if(!session)return null;
   const {data}=await state.read();
-  return data['session:'+session.id]?.until===session.exp?session:null;
+  return session.exp>Date.now()&&data['session:'+session.id]?.until===session.exp?session:null;
 }
 async function logout(req,state,key){
   const session=claims(req,key);

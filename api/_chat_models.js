@@ -49,7 +49,8 @@ function createModels({fetcher=fetch,env=process.env,signal}={}){
     }
   }
   const openaiKey=env.KNOWLEDGE_HUB_API_KEY;
-  const allowedOpenai=classes=>Boolean(openaiKey&&[...classes].every(value=>PRIMARY_CLASSES.has(value)));
+  const allowedOpenai=classes=>Boolean(openaiKey&&[...classes].every(value=>
+    PRIMARY_CLASSES.has(value)||(value==='private'&&env.CHAT_OPENAI_PRIVATE_ENABLED==='true')));
   const googleMode=env.CHAT_GEMINI_ROUTE;
   function allowed(provider,classes){
     if(provider===PRIMARY)return allowedOpenai(classes);

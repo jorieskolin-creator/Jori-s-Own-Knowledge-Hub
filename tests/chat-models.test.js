@@ -52,6 +52,21 @@ test('Transient primary failure only uses an eligible fallback, with safe refere
   await assert.rejects(()=>testAnswer({...models,ask:async()=>{throw new ChatPolicy();},
     allowed:()=>assert.fail('Policy refusal cannot trigger fallback')}),ChatPolicy);
 });
+test('Private moderation and generation require explicit OpenAI authorization',async()=>{
+  const classes=new Set(['question','private']);
+  const calls=[];
+  const model=createModels({env:{KNOWLEDGE_HUB_API_KEY:'synthetic',CHAT_OPENAI_PRIVATE_ENABLED:'true'},
+    fetcher:async url=>{
+      calls.push(url);
+      if(url.endsWith('/moderations'))return Response.json({results:[{flagged:false}]});
+      return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"supported":true}'}]}]});
+    }});
+  assert.deepEqual(await model.moderate(['synthetic'],classes),[false]);
+  assert.deepEqual(await model.ask(PRIMARY,'chat_verification','test',{}, {},classes),{supported:true});
+  assert.equal(model.allowed(FALLBACK,classes),false);
+  assert.equal(model.allowed(PRIMARY,new Set(['attachment'])),false);
+  assert.deepEqual(calls,['https://api.openai.com/v1/moderations','https://api.openai.com/v1/responses']);
+});
 test('Unknown refs, document copying, and unverified claims do not reach release',async()=>{
   function models(text,refs=['H1']){
     return {moderate:async texts=>texts.map(()=>false),

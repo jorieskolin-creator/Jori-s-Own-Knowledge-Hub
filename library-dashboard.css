@@ -79,3 +79,5 @@
 .guest-notice{margin:0 0 14px;padding:10px 13px;border:1px solid #e6d7ab;border-left:3px solid #b98531;border-radius:8px;background:#fffbef}
 .guest-notice strong{color:#634b1e;font-size:12px}
 .guest-notice p{margin:2px 0 0;color:#685836;font-size:12px}
+.nav a.chat-navigation{display:block;border-radius:9px;padding:11px 14px;color:#42536a;text-decoration:none;white-space:nowrap}
+.nav a.chat-navigation:hover,.nav a.chat-navigation:focus-visible{background:#e5f5ee;color:#086b50}

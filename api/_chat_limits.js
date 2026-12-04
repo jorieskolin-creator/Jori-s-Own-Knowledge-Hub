@@ -13,7 +13,7 @@ function spendCap(){
   if(!Number.isSafeInteger(value)||value<RESERVE_MICRO_USD)throw Error('Invalid Chat budget');
   return value;
 }
-async function acquireSlot(req,session,state,key,cap=spendCap()){
+async function acquireSlot(req,session,state,key,cap=spendCap(),reservation=RESERVE_MICRO_USD){
   const lease=randomUUID();
   const result=await state.transact((data,now)=>{
     if(data['session:'+session.id]?.until!==session.exp)
@@ -25,7 +25,7 @@ async function acquireSlot(req,session,state,key,cap=spendCap()){
       ['rminute:'+session.id+':'+minute,5,1,(minute+1)*MINUTE],
       ['rday:'+session.id+':'+day,30,1,(day+1)*DAY],
       ['rip:'+clientKey(req,key,now)+':'+minute,15,1,(minute+1)*MINUTE],
-      ['cost:'+day,cap,RESERVE_MICRO_USD,(day+1)*DAY]
+      ['cost:'+day,cap,reservation,(day+1)*DAY]
     ];
     let retryAt=0;
     for(const [counter,max,increment,until] of checks){
