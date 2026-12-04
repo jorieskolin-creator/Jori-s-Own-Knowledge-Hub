@@ -253,12 +253,12 @@ test('Dashboard topics come from current, published and accessible Tier 1 docume
   ...master.entryFromDoc({id:access+':'+pathname,pathname,access,updated,size}),review_status,key_terms,themes:['Theme']
  });
  const records=[
-  record(names[0],'public',['Reviewed']),
+  record(names[0],'public',['Reviewed','Public label']),
   {...record(names[1],'public',['Stale marker']),source_signature:'f'.repeat(64)},
   record(names[2],'public',['Draft marker'],'Draft'),
-  record(names[3],'public',['Personal marker']),
+  {...record(names[3],'public',['Personal marker','Public label']),themes:['Personal theme']},
   record(names[4],'public',['Fixture marker']),
-  record(privatePath,'private',['Private marker'])
+  {...record(privatePath,'private',['Private marker',' REVIEWED ','Reviewed']),themes:['Theme','Private theme']}
  ];
  const table=master.stageTable(master.approveTable({records},'2026-11-01'));
  table.records[0].key_terms=['Unpublished marker'];
@@ -269,8 +269,18 @@ test('Dashboard topics come from current, published and accessible Tier 1 docume
  assert.equal((await request(handler,{query:{topics:'1'}})).status,401);
  const guest=(await request(handler,{role:'guest',query:{topics:'1'}})).payload;
  assert.equal(guest.inventory_complete,true);
- assert.deepEqual(guest.topics,{available:true,records:[{id:'public:'+names[0],key_terms:['Reviewed'],themes:['Theme']}]});
+ assert.deepEqual(guest.topics.records,[
+  {id:'public:'+names[0],key_terms:['Reviewed','Public label'],themes:['Theme']}
+ ]);
+ assert.deepEqual(guest.topics.full_counts,{
+  theme:{theme:2},keyword:{reviewed:2,'public label':2},
+  pairs:{theme:{reviewed:2,'public label':1}}
+ });
+ assert.doesNotMatch(JSON.stringify(guest.topics),/personal marker|personal theme|private marker|private theme|private\.html|06-personal/i);
  const admin=(await request(handler,{role:'admin',query:{topics:'1'}})).payload;
+ assert.deepEqual(guest.inventory_totals,admin.inventory_totals);
+ assert.equal(guest.inventory_totals.protected,1);
+ assert.equal(guest.inventory_totals.public,4+guest.counts.legacy);
  assert.deepEqual(admin.topics.records.map(({id})=>id),['public:'+names[0],'public:'+names[3],'private:'+privatePath]);
  assert.doesNotMatch(JSON.stringify(admin.topics),/Unpublished marker|Stale marker|Draft marker|Fixture marker/);
  assert.equal((await request(handler,{role:'admin'})).payload.topics,undefined);
