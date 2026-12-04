@@ -22,8 +22,11 @@ test('Governance terminology is allowed in questions, passages and answers',()=>
   const passage={ref:'H1',text:'AI Governance assigns decision authority and sets review requirements.'};
   assert.deepEqual(screenPassages([passage]),[passage]);
   assert.equal(screenAnswer(passage.text),passage.text);
+  assert.equal(screenQuestion('How does the FinOps Engine gather evidence?','chat'),
+    'How does the FinOps Engine gather evidence?');
   for(const value of ['What does Jane Placeholder do in AI Governance?', 'What does Example Cloud offer?',
-    'What does AI Governance Oy offer?', 'What did Acme Data Governance publish?']){
+    'What does AI Governance Oy offer?', 'What did Acme Data Governance publish?',
+    'What does Jane Placeholder do with the FinOps Engine?', 'What does FinOps Engine Oy offer?']){
     assert.throws(()=>screenQuestion(value,'chat'),{reason:'question_identifier'},value);
   }
 });

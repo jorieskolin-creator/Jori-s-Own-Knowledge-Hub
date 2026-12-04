@@ -47,12 +47,13 @@ test('Chat derives a bounded lexical query from the question',()=>{
   assert.ok(retrievalQuery('abc '.repeat(25)+'x'.repeat(110)).length<200);
 });
 
-test('Chat continues past a first batch with little usable governance evidence',async()=>{
+test('Chat checks a fifth source even when the first package contains several usable passages',async()=>{
   const corpus=new Map();
   for(let i=1;i<=4;i++){
     corpus.set(`01-solutions/ai-governance-steps-controls-${i}.html`,{
       title:`AI Governance Steps Controls ${i}`,key_terms:['AI Governance Steps Controls'],
-      text:'<p>AI Governance steps and controls. Contact Jane Placeholder at jane@example.test.</p>'
+      text:`<h1>Governance</h1><p>AI Governance uses review track ${i} to identify control owners.</p>`+
+        `<h2>Governance</h2><p>Each owner evaluates track ${i} against the governance control goals.</p>`
     });
   }
   const procedure='02-frameworks/governance-practice.html';
@@ -74,12 +75,12 @@ test('Chat continues past a first batch with little usable governance evidence',
     },
     readPublication:async()=>({table:{records,published_records:records,publication:{status:'Approved'}}})
   });
-  const answer=await chat.acquire('How to build good AI Governance?');
+  const answer=await chat.acquire('What does AI Governance require?');
   assert.equal(opened.length,5);
   assert.equal(opened.at(-1),procedure);
-  assert.equal(answer.passages.length,1);
-  assert.match(answer.passages[0].text,/records the evidence/);
-  assert.equal(answer.passages[0].ref,'H1');
+  assert.ok(answer.passages.length>=6);
+  assert.match(answer.passages[1].text,/records the evidence/);
+  assert.equal(answer.passages[1].ref,'H2');
 });
 
 test('Public test scope never lists, opens, or returns Private sources',async()=>{

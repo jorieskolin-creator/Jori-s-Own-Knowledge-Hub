@@ -42,14 +42,16 @@ test('Chat uses the existing configured password, rejects cross-origin requests 
   const handler=createHandler({state:memoryState()});
   const shell=await request(handler,'shell');
   assert.equal(shell.statusCode,200);
-  assert.match(shell.payload,/Answers use approved public sources/);
+  assert.match(shell.payload,/Answers use approved Public sources/);
   assert.equal((await request(handler,'probe','POST')).statusCode,404);
   assert.equal((await request(handler,'login','POST',{origin:'https://other.test',password:'synthetic-password'})).statusCode,403);
   const logged=await request(handler,'login','POST',{password:'synthetic-password'});
   assert.equal(logged.statusCode,200);
   assert.match(logged.headers['set-cookie'],/^__Host-kh_chat=.*HttpOnly; Secure; SameSite=Strict/);
   const cookie=logged.headers['set-cookie'].split(';')[0];
-  assert.deepEqual((await request(handler,'session','GET',{cookie})).payload,{authenticated:true,pdfs:false,word:true});
+  assert.deepEqual((await request(handler,'session','GET',{cookie})).payload,
+    {authenticated:true,expiresAt:logged.payload.expiresAt,pdfs:false,word:true});
+  assert.ok(logged.payload.expiresAt>Date.now());
   assert.equal((await request(handler,'session','GET',{cookie:'__Host-kh_admin='+sign('admin',1)})).payload.authenticated,false);
   assert.equal((await request(handler,'session','GET',{cookie:cookie.slice(0,-1)+'#'})).payload.authenticated,false);
   for(const [file,method] of [['documents','GET'],['master-table','GET'],['view','GET'],['private-document','GET'],['initialize-folders','POST']]){

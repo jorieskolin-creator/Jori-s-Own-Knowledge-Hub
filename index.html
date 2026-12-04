@@ -10,7 +10,6 @@
 <h1>Sign in</h1>
 <fieldset class="login-options"><legend>Choose access</legend>
 <label><input type="radio" name="access" value="admin" checked> Admin</label>
-<label><input type="radio" name="access" value="chat"> Chat</label>
 <label><input type="radio" name="access" value="guest"> Guest</label>
 </fieldset>
 <label for="password" id="passwordLabel">Admin password</label>
@@ -210,6 +209,8 @@ function draw(){
   const nav=$('nav');nav.replaceChildren();
   const visibleAreas=$('app').dataset.role==='admin'?areas:areas.filter(([key])=>key!=='Personal');
   for(const [key,name] of visibleAreas){const b=el('button',key===area?'active':'',name);if(key===area)b.setAttribute('aria-current','page');b.onclick=()=>{area=key;solution=null;randomGolden=false;solutionDocuments=false;topicDocumentIds=null;topicMap.stopFiltering();$('clearTopic').hidden=true;$('q').value='';if(key==='Knowledge Bases')void openKnowledgeBase(null);else draw()};nav.append(b)}
+  const chat=el('a','chat-navigation','Knowledge Hub Chat');
+  chat.href='/chat';nav.append(chat);
   const directory=area==='Solutions'&&!solutionDocuments;
   const knowledgeBases=area==='Knowledge Bases';
   $('q').hidden=directory||knowledgeBases;
@@ -303,8 +304,8 @@ async function refresh(){
   b.disabled=false;
  }
 }
-const loginEndpoints={admin:'/api/login',chat:'/api/chat?action=login',guest:'/api/guest-login'};
-const passwordLabels={admin:'Admin password',chat:'Chat password',guest:'Guest password'};
+const loginEndpoints={admin:'/api/login',guest:'/api/guest-login'};
+const passwordLabels={admin:'Admin password',guest:'Guest password'};
 $('loginForm').onchange=e=>{
  if(e.target.name!=='access')return;
  $('passwordLabel').textContent=passwordLabels[e.target.value];
@@ -318,7 +319,6 @@ $('loginForm').onsubmit=async e=>{
  for(const field of form.elements)if(field.name==='access')field.disabled=true;
  try{
   await api(loginEndpoints[role],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})});
-  if(role==='chat'){location.assign('/chat');return}
   showApp(role);await refresh();
  }catch(err){$('loginError').textContent=err.message}
  finally{

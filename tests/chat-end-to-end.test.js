@@ -8,9 +8,11 @@ const {metadata}=require('../api/_governed_unified');
 const {entryFromDoc}=require('../api/_master_table');
 const {FALLBACK,PRIMARY,ModelUnavailable}=require('../api/_chat_models');
 const {referencePages}=require('../api/_chat_report');
+const JSZip=require('jszip');
 
 process.env.SESSION_SECRET='synthetic-integration-session-secret-'.repeat(2);
 process.env.FULL_ACCESS_CHAT_PASSWORD='integration-fixture-password';
+process.env.GUEST_CHAT_PASSWORD='integration-guest-chat-password';
 const privateId='private:02-frameworks/access-review.html';
 const privateText='<h1>Governance review</h1><p>A reviewer records the decision before the release can proceed.</p>';
 const staged=[
@@ -21,7 +23,7 @@ const staged=[
 const approved=staged.map(row=>({...entryFromDoc(metadata(row,row.access)),review_status:'Approved',key_terms:['governance','reviewer']}));
 const privateStore=process.env.PRIVATE_BLOB_STORE_ID||'store_YAAwH6FewcrImhA1';
 
-async function harness(t,{fault=false,allowFallback=true,publicOnly=false}={}){
+async function harness(t,{fault=false,allowFallback=true,publicOnly=false,guest=false}={}){
   const data={};
   const state={
     read:async()=>({data}),
@@ -49,7 +51,8 @@ async function harness(t,{fault=false,allowFallback=true,publicOnly=false}={}){
     });
   }
   const handler=createHandler({
-    state,evidenceFor,enabled:()=>true,publicOnly:()=>publicOnly,pdfEnabled:()=>true,wordEnabled:()=>true,
+    state,evidenceFor,enabled:()=>true,guest:()=>guest,...(guest?{}:{publicOnly:()=>publicOnly}),
+    pdfEnabled:()=>!guest,wordEnabled:()=>true,
     modelsFor:()=>({
       allowed:(provider,classes)=>provider===FALLBACK&&allowFallback&&classes.has('private'),
       moderate:async texts=>{
@@ -104,7 +107,8 @@ async function harness(t,{fault=false,allowFallback=true,publicOnly=false}={}){
   }
   const ask=(question,format)=>call('/api/chat?action=answer',{question,format});
   const login=async()=>{
-    const response=await call('/api/chat?action=login',{password:process.env.FULL_ACCESS_CHAT_PASSWORD},'');
+    const response=await call('/api/chat?action=login',
+      {password:guest?process.env.GUEST_CHAT_PASSWORD:process.env.FULL_ACCESS_CHAT_PASSWORD},'');
     assert.equal(response.status,200);
     cookie=response.headers.get('Set-Cookie').split(';')[0];
   };
@@ -172,4 +176,45 @@ test('The signed-in Public chat answers the exact AI Governance question',async 
   const blocked=await h.ask('What does Jane Placeholder do in AI Governance?');
   assert.equal(blocked.status,422);
   assert.match((await blocked.json()).error,/Remove names/);
+});
+
+test('Guest Word export reproduces the checked answer without another model call and is session-bound',async t=>{
+  const h=await harness(t,{guest:true});
+  const exporter='/api/chat?action=export';
+  assert.equal((await h.call('/api/chat?action=login',{password:process.env.FULL_ACCESS_CHAT_PASSWORD},'')).status,401);
+  await h.login();
+  const result=await (await h.ask('What does a governance reviewer do?')).json();
+  assert.equal(result.status,'answer');
+  const payload={receipt:result.reportReceipt};
+  const calls=h.calls.length;
+  const output=await h.call(exporter,payload);
+  assert.equal(output.status,200);
+  const document=await JSZip.loadAsync(await output.arrayBuffer());
+  const xml=await document.file('word/document.xml').async('string');
+  assert.ok(xml.includes(result.claims[0].text));
+  assert.ok(xml.includes(result.citations[0].label));
+  assert.ok(xml.includes('Unknown from available evidence.'));
+  assert.equal(h.calls.length,calls);
+  assert.equal((await h.call(exporter,{receipt:payload.receipt.slice(0,-4)+'abcd'})).status,400);
+  h.unpublish();
+  assert.equal((await h.call(exporter,payload)).status,503);
+  assert.equal((await h.call('/api/chat?action=logout',{})).status,200);
+  assert.equal((await h.call(exporter,payload)).status,401);
+  await h.login();
+  assert.equal((await h.call(exporter,payload)).status,400);
+});
+
+test('A Personal-only topic produces an evidence gap in Guest Chat and Word',async t=>{
+  const h=await harness(t,{guest:true});
+  await h.login();
+  const result=await (await h.ask('What is personalfixturemarker?')).json();
+  assert.equal(result.status,'unknown');
+  assert.equal(h.calls.length,0);
+  const output=await h.call('/api/chat?action=export',{receipt:result.reportReceipt});
+  assert.equal(output.status,200);
+  const document=await JSZip.loadAsync(await output.arrayBuffer());
+  const xml=await document.file('word/document.xml').async('string');
+  assert.match(xml,/Unknown from available evidence/);
+  assert.doesNotMatch(xml,/PERSONALFIXTUREMARKER/i);
+  assert.equal(h.calls.length,0);
 });

@@ -12,10 +12,10 @@ const followLabel=el('chat-follow-label');
 const follow=el('chat-follow');
 const pdfFields=el('chat-pdf-fields');
 const pdfFiles=el('chat-pdfs');
-const wordLabel=el('chat-word-label');
-const word=el('chat-word');
-let previous=null;
+let previous=[];
 let pending=null;
+let expiryTimer=null;
+let expiresAt=null;
 
 async function chatRequest(action,body,signal){
   const options={cache:'no-store',signal};
@@ -32,35 +32,69 @@ async function chatRequest(action,body,signal){
     return {report:await response.blob()};
   const result=await response.json();
   if(!response.ok){
-    if(response.status===401&&action!=='login')showSession(false);
+    if(response.status===401&&action!=='login')showSession({authenticated:false});
     const wait=response.headers.get('Retry-After');
     throw Error((result.error||'Chat temporarily unavailable')+(wait?' Try again in '+wait+' seconds.':''));
   }
   return result;
 }
-function showSession(authenticated,pdfs=false,wordEnabled=false){
+function showSession({authenticated,pdfs=false,expiresAt:expiry}){
+  clearTimeout(expiryTimer);
+  expiresAt=authenticated?expiry:null;
+  if(expiresAt)expiryTimer=setTimeout(expireSession,Math.max(0,expiresAt-Date.now()));
   pdfFields.hidden=!pdfs;
-  wordLabel.hidden=!wordEnabled;
   login.hidden=authenticated;
   workspace.hidden=!authenticated;
   logout.hidden=!authenticated;
   statusMessage.textContent='';
   if(!authenticated){
     pending?.abort();
-    previous=null;
+    previous=[];
     question.value='';
     pdfFiles.value='';
-    word.checked=false;
     results.replaceChildren();
-    follow.checked=false;
+    follow.checked=true;
     followLabel.hidden=true;
   }
+}
+function expireSession(){
+  showSession({authenticated:false});
+  statusMessage.textContent='The Chat session ended. Sign in to start a new conversation.';
+}
+function sessionActive(){
+  if(workspace.hidden)return false;
+  if(!expiresAt||Date.now()>=expiresAt){expireSession();return false;}
+  return true;
 }
 function insert(parent,tag,text){
   const node=document.createElement(tag);
   node.textContent=text;
   parent.append(node);
   return node;
+}
+function download(report){
+  const url=URL.createObjectURL(report);
+  const link=document.createElement('a');
+  link.href=url;
+  link.download='knowledge-hub-chat-report.docx';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function exportAnswer(receipt,button){
+  if(pending||!sessionActive())return;
+  const request=new AbortController();
+  pending=request;
+  button.disabled=true;
+  statusMessage.textContent='Preparing the Word report…';
+  try{
+    const result=await chatRequest('export',{receipt},request.signal);
+    if(!request.signal.aborted&&sessionActive()){
+      download(result.report);
+      statusMessage.textContent='';
+    }
+  }catch(error){
+    if(!request.signal.aborted)statusMessage.textContent=error.message;
+  }finally{pending=null;button.disabled=false;}
 }
 function showAnswer(asked,result){
   const article=document.createElement('article');
@@ -77,8 +111,12 @@ function showAnswer(asked,result){
     }
   }else insert(article,'p',result.answer);
   if(result.limited)insert(article,'p','The evidence search or available passages were limited.').className='hint';
-  results.prepend(article);
-  while(results.children.length>10)results.lastElementChild.remove();
+  if(result.reportReceipt){
+    const button=insert(article,'button','Download Word');
+    button.type='button';button.className='chat-export';
+    button.addEventListener('click',()=>void exportAnswer(result.reportReceipt,button));
+  }
+  results.append(article);
 }
 login.addEventListener('submit',async event=>{
   event.preventDefault();
@@ -86,57 +124,55 @@ login.addEventListener('submit',async event=>{
   password.value='';
   const button=login.querySelector('button');
   button.disabled=true;
-  try{const result=await chatRequest('login',{password:supplied});showSession(result.authenticated,result.pdfs,result.word);}
+  try{showSession(await chatRequest('login',{password:supplied}));}
   catch(error){statusMessage.textContent=error.message;}
   finally{button.disabled=false;}
 });
 logout.addEventListener('click',async()=>{
-  try{showSession((await chatRequest('logout',{})).authenticated);}
+  const button=login.querySelector('button');
+  button.disabled=true;
+  showSession({authenticated:false});
+  try{await chatRequest('logout',{});}
   catch(error){statusMessage.textContent=error.message;}
+  finally{button.disabled=false;}
 });
 questionForm.addEventListener('submit',async event=>{
   event.preventDefault();
-  if(pending)return;
+  if(pending||!sessionActive())return;
   const asked=question.value.trim();
-  const context=follow.checked&&previous&&previous.expires>Date.now()?previous.question:null;
-  const combined=context?context+'\n'+asked:asked;
-  if(combined.length>1200){statusMessage.textContent='Shorten the question or clear the previous-question option.';return;}
+  const context=follow.checked?previous.slice(-2):[];
+  while([...context,asked].join('\n').length>1200&&context.length)context.shift();
+  const combined=[...context,asked].join('\n');
   const files=pdfFields.hidden?[]:[...pdfFiles.files];
   if(files.length>2||files.reduce((sum,file)=>sum+file.size,0)>=4*1024*1024){
     statusMessage.textContent='Choose up to two PDFs under 4 MB combined.';return;
   }
-  const format=!wordLabel.hidden&&word.checked?'word':'chat';
-  let payload={question:combined,format};
+  let payload={question:combined};
   if(files.length){
     payload=new FormData();
     payload.set('question',combined);
-    payload.set('format',format);
     for(const file of files)payload.append('pdf',file);
   }
   const button=el('chat-submit');
-  pending=new AbortController();
+  const request=new AbortController();
+  pending=request;
   button.disabled=true;
   statusMessage.textContent='Checking the evidence…';
   try{
-    const result=await chatRequest('answer',payload,pending.signal);
-    if(pending.signal.aborted||workspace.hidden)return;
-    if(result.report){
-      const url=URL.createObjectURL(result.report);
-      const link=document.createElement('a');
-      link.href=url;
-      link.download='knowledge-hub-chat-report.docx';
-      link.click();
-      setTimeout(()=>URL.revokeObjectURL(url),1000);
-    }else showAnswer(asked,result);
-    previous=files.length?null:{question:asked,expires:Date.now()+5*60*1000};
-    followLabel.hidden=!previous;
+    const result=await chatRequest('answer',payload,request.signal);
+    if(request.signal.aborted||!sessionActive())return;
+    showAnswer(asked,result);
+    previous=files.length?[]:[...previous.slice(-1),asked];
+    followLabel.hidden=!previous.length;
     pdfFiles.value='';
-    follow.checked=false;
     question.value='';
     statusMessage.textContent='';
   }catch(error){
-    if(error.name!=='AbortError')statusMessage.textContent=error.message;
+    if(!request.signal.aborted)statusMessage.textContent=error.message;
   }finally{pending=null;button.disabled=false;}
 });
-chatRequest('session').then(result=>showSession(result.authenticated,result.pdfs,result.word))
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!workspace.hidden)sessionActive();});
+window.addEventListener('pagehide',()=>showSession({authenticated:false}));
+window.addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
+chatRequest('session').then(showSession)
   .catch(error=>{statusMessage.textContent=error.message;});

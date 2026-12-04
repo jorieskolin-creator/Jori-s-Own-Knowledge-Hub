@@ -4,6 +4,14 @@
 
 Chat is available with the configured Chat password. Production answers and Word reports use approved Public sources. Private evidence, PDF uploads, and Gemini fallback remain outside the current release.
 
+## Guest Chat candidate
+
+The Guest and Admin sidebars link to Knowledge Hub Chat below Knowledge Bases. A configured `GUEST_CHAT_PASSWORD` selects the new Chat scope and invalidates older Chat cookies. The Chat password must differ from the Guest and Admin passwords. With no Guest Chat password, the existing Public Chat credential still works.
+
+Guest Chat uses the same governed retrieval service as the Unified MCP. It excludes Personal before ranking, limits each retrieval call to four sources, and can retrieve up to three distinct four-source batches per turn within its search deadline. It shows a limitation when eligible candidates were left unexamined. Citations use pseudonymous source labels and page or section locators.
+
+The transcript lives in memory in the active Chat view. It clears on conversation exit, tab navigation, refresh, sign-out, or the existing 30-minute session expiry. Word exports render the checked answer using a session-bound encrypted receipt and recheck source approval and source versions. A new model call is unnecessary. The receipt and transcript are never written to document storage.
+
 ## Implemented controls
 
 | Boundary | Control |
@@ -20,8 +28,10 @@ Chat is available with the configured Chat password. Production answers and Word
 | Setting | Purpose |
 | --- | --- |
 | FULL_ACCESS_CHAT_PASSWORD | Existing password used to sign in to Chat. |
+| GUEST_CHAT_PASSWORD | Separate credential selecting the Guest Chat scope. |
 | SESSION_SECRET | Existing Knowledge Hub secret used to sign sessions. |
 | KNOWLEDGE_HUB_API_KEY | Existing key used for OpenAI moderation and answering over approved Public evidence. |
+| CHAT_OPENAI_PRIVATE_ENABLED | When set to `true`, authorizes the configured OpenAI moderation, answer, and verification operations to receive screened Private evidence. Confirm the recipient's permitted data and retention settings before enabling. Gemini uses its separate existing route and data-class settings. |
 
 
 ## Verification and activation sequence

@@ -54,13 +54,13 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
     versions.set(doc.id,{doc,storeId:opts.storeId,etag});
     return {stream:file.stream,size:doc.size};
   }});
-  async function assertCurrent(passages){
+  async function assertCurrent(passages,sourceVersions=versions){
     if(!passages.length)return;
     const {table}=await readPublication();
     const index=approvedIndex(table);
     const ids=new Set(passages.map(p=>p.source));
     await Promise.all([...ids].map(async id=>{
-      const version=versions.get(id);
+      const version=sourceVersions.get(id);
       const record=index.get(id);
       if(!version||!record||!chatPath(record.pathname)||(publicOnly&&record.access!=='public')||record.source_signature!==sourceSignature(version.doc)||
         (record.source_hash&&passages.some(p=>p.source===id&&p.hash!==record.source_hash)))
@@ -78,10 +78,9 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
     const attempted=new Set();
     const groups=[];
     const safeTexts=new Set();
-    const safeSources=new Set();
     let limited=false,blocked=false;
 
-    for(const [index,query] of queries.entries()){
+    for(const query of queries){
       signal?.throwIfAborted();
       if(Date.now()+1000>=deadline){limited=true;break;}
       if(!rankings.has(query))rankings.set(query,await service.locate(query,docs,30));
@@ -108,11 +107,9 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
         const text=safe.text.toLowerCase().replace(/\s+/gu,' ');
         if(safeTexts.has(text))continue;
         safeTexts.add(text);
-        safeSources.add(passage.source);
         group.push(passage);
       }
       groups.push(group);
-      if((index>0||queries[0]===queries[1])&&safeTexts.size>=5&&safeSources.size>=2)break;
     }
     if(blocked&&!groups.length)throw Error('Chat retrieval failed');
     limited||=[...rankings.values()].some(found=>
@@ -125,7 +122,10 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
     await assertCurrent(passages);
     return {passages,limited:limited||!passages.length};
   }
-  return {acquire,assertCurrent,service};
+  function captureVersions(passages){
+    return [...new Set(passages.map(p=>p.source))].map(id=>[id,versions.get(id)]);
+  }
+  return {acquire,assertCurrent,captureVersions,service};
 }
 function sourceLabel(source,key){
   return 'Hub source '+createHmac('sha256',key).update(source).digest('hex').slice(0,12);
