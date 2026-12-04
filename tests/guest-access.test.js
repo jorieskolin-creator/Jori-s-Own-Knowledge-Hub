@@ -244,3 +244,78 @@ test('Admin and Guest can browse and open only eligible Tier 2 documents through
  assert.equal((await request(handler,{role:'guest',query:{...json,base:'__proto__'}})).status,404);
  assert.equal(calls.length,previous);
 });
+
+test('Dashboard topics come from current, published and accessible Tier 1 documents',async()=>{
+ const names=['02-frameworks/current.html','02-frameworks/stale.html','02-frameworks/draft.html','06-personal/public.html','05-random/golden-standard/fix.html'];
+ const privatePath='02-frameworks/private.html';
+ const updated='2026-11-01',size=123;
+ const record=(pathname,access,key_terms,review_status='Approved')=>({
+  ...master.entryFromDoc({id:access+':'+pathname,pathname,access,updated,size}),review_status,key_terms,themes:['Theme']
+ });
+ const records=[
+  record(names[0],'public',['Reviewed']),
+  {...record(names[1],'public',['Stale marker']),source_signature:'f'.repeat(64)},
+  record(names[2],'public',['Draft marker'],'Draft'),
+  record(names[3],'public',['Personal marker']),
+  record(names[4],'public',['Fixture marker']),
+  record(privatePath,'private',['Private marker'])
+ ];
+ const table=master.stageTable(master.approveTable({records},'2026-11-01'));
+ table.records[0].key_terms=['Unpublished marker'];
+ const publicStore=process.env.PUBLIC_BLOB_STORE_ID||process.env.BLOB_STORE_ID||'store_6mg9Vu2ypJJMAwV3';
+ const handler=endpoint('documents',{'./_master_table':{...master,readMaster:async()=>({table})},'@vercel/blob':{
+  list:async({storeId})=>({blobs:(storeId===publicStore?names:[privatePath]).map(pathname=>({pathname,size,uploadedAt:updated}))})
+ }});
+ assert.equal((await request(handler,{query:{topics:'1'}})).status,401);
+ const guest=(await request(handler,{role:'guest',query:{topics:'1'}})).payload;
+ assert.equal(guest.inventory_complete,true);
+ assert.deepEqual(guest.topics,{available:true,records:[{id:'public:'+names[0],key_terms:['Reviewed'],themes:['Theme']}]});
+ const admin=(await request(handler,{role:'admin',query:{topics:'1'}})).payload;
+ assert.deepEqual(admin.topics.records.map(({id})=>id),['public:'+names[0],'public:'+names[3],'private:'+privatePath]);
+ assert.doesNotMatch(JSON.stringify(admin.topics),/Unpublished marker|Stale marker|Draft marker|Fixture marker/);
+ assert.equal((await request(handler,{role:'admin'})).payload.topics,undefined);
+});
+
+test('Tier 2 dashboard counts only browseable files and withholds an incomplete total',async()=>{
+ const keys=['LZ_KB_STORE_ID','SAE_KB_STORE_ID','AI_ASSESSMENT_KB_STORE_ID','FINOPS_ENGINE_KB_STORE_ID','ADAPTABILITY_KB_STORE_ID'];
+ const prior=keys.map(key=>process.env[key]);
+ for(const [i,key] of keys.entries())process.env[key]='store_dashboard_'+i;
+ let fail=false;
+ const handler=endpoint('knowledge-bases',{'@vercel/blob':{
+  list:async({storeId,cursor})=>{
+   if(fail&&storeId==='store_dashboard_2')throw Error('Storage unavailable');
+   return cursor?{blobs:[{pathname:'nested/second.json'}]}:{
+    hasMore:true,cursor:'next',blobs:[{pathname:'one.pdf'},{pathname:'drafts/no.html'},{pathname:'other.docx'}]
+   };
+  }
+ }});
+ try{
+  assert.equal((await request(handler,{query:{summary:'1'}})).status,401);
+  assert.deepEqual((await request(handler,{role:'guest',query:{summary:'1'}})).payload,
+   {complete:true,collections:5,document_count:10});
+  fail=true;
+  assert.deepEqual((await request(handler,{role:'admin',query:{summary:'1'}})).payload,
+   {complete:false,collections:5,document_count:null});
+ }finally{
+  for(const [i,key] of keys.entries())if(prior[i]===undefined)delete process.env[key];else process.env[key]=prior[i];
+ }
+});
+
+test('Architecture reference requires library sign-in and delivers the isolated presentation',async()=>{
+ const {brotliCompressSync}=require('node:zlib');
+ const html='<!doctype html><title>Knowledge Hub reference</title>';
+ const key='KNOWLEDGE_HUB_ARCHITECTURE_BR',before=process.env[key];
+ process.env[key]=brotliCompressSync(Buffer.from(html)).toString('base64');
+ const handler=endpoint('view',{'@vercel/blob':{get:async()=>{throw Error('Unexpected Blob lookup')}}});
+ const query={reference:'architecture'};
+ try{
+  assert.equal((await request(handler,{query})).status,401);
+  const guest=await request(handler,{role:'guest',query});
+  assert.equal(guest.status,200);assert.equal(guest.body,html);
+  assert.match(guest.headers['content-security-policy'],/^sandbox allow-scripts/);
+  assert.match(guest.headers['cache-control'],/no-store/);
+  assert.equal((await request(handler,{role:'admin',method:'HEAD',query})).body,'');
+ }finally{
+  if(before===undefined)delete process.env[key];else process.env[key]=before;
+ }
+});

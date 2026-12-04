@@ -1,6 +1,7 @@
 const {get}=require('@vercel/blob');
 const {Readable}=require('node:stream');
-const {send,valid}=require('./_auth');
+const {brotliDecompressSync}=require('node:zlib');
+const {send,valid,libraryRole}=require('./_auth');
 const {isPersonalPath}=require('./_library_access');
 
 // Public documents outside Personal retain public links.
@@ -10,8 +11,26 @@ function cleanPath(value){
   if(value.split('/').some(p=>p==='.'||p==='..'||p.startsWith('.')))return null;
   return value;
 }
+function architectureReference(req,res){
+  if(!libraryRole(req))return send(res,401,{error:'Knowledge Hub sign-in required'});
+  try{
+    const source=process.env.KNOWLEDGE_HUB_ARCHITECTURE_BR;
+    if(!source)return send(res,503,{error:'Architecture reference is unavailable'});
+    const document=brotliDecompressSync(Buffer.from(source,'base64'),{maxOutputLength:512*1024});
+    res.status(200);
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    res.setHeader('Content-Security-Policy',"sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'self'");
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','no-referrer');
+    return res.end(req.method==='HEAD'?undefined:document);
+  }catch{
+    return send(res,503,{error:'Architecture reference is unavailable'});
+  }
+}
 module.exports=async function(req,res){
   if(req.method!=='GET'&&req.method!=='HEAD')return send(res,405,{error:'Method not allowed'});
+  if(req.query.reference==='architecture')return architectureReference(req,res);
   const access=req.query.access==='private'?'private':req.query.access==='public'?'public':null;
   const pathname=cleanPath(req.query.pathname);
   if(!access||!pathname)return send(res,400,{error:'Invalid document request'});

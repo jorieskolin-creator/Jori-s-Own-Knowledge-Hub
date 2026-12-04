@@ -26,7 +26,8 @@ function documentRecord(blob,format){
  return {pathname:blob.pathname,title:filename.replace(/\.[^.]+$/,'').replace(/[-_]+/g,' ').trim()||filename,
   folder:parts.join('/'),format,updated:blob.uploadedAt??null};
 }
-async function catalog(storeId){
+async function catalog(storeId,countOnly=false){
+ let count=0;
  const documents=[];
  const cursors=new Set();
  let cursor;
@@ -34,20 +35,32 @@ async function catalog(storeId){
   const page=await list({storeId,limit:1000,...(cursor?{cursor}:{})});
   for(const blob of page.blobs){
    const format=documentFormat(blob.pathname);
-   if(format)documents.push(documentRecord(blob,format));
+   if(format){
+    count++;
+    if(!countOnly)documents.push(documentRecord(blob,format));
+   }
   }
   cursor=page.hasMore?page.cursor:null;
   if(page.hasMore&&(!cursor||cursors.has(cursor)))throw Error('Storage listing is incomplete');
   if(cursor)cursors.add(cursor);
  }while(cursor);
- return documents.sort((a,b)=>a.title.localeCompare(b.title)||a.pathname.localeCompare(b.pathname));
+ return countOnly?count:documents.sort((a,b)=>a.title.localeCompare(b.title)||a.pathname.localeCompare(b.pathname));
 }
 
 module.exports=async function(req,res){
  if(req.method!=='GET'&&req.method!=='HEAD')return send(res,405,{error:'Method not allowed'});
  if(!libraryRole(req))return send(res,401,{error:'Knowledge Hub sign-in required'});
- const {base,pathname}=req.query;
+ const {base,pathname,summary}=req.query;
  if(req.method==='HEAD'&&pathname===undefined)return send(res,405,{error:'Method not allowed'});
+ if(base===undefined&&pathname===undefined&&summary==='1'){
+  const inventory=await Promise.allSettled(Object.values(bases).map(({key})=>{
+   const storeId=process.env[key];
+   return storeId?catalog(storeId,true):Promise.reject(Error('Store unavailable'));
+  }));
+  const counts=inventory.filter(entry=>entry.status==='fulfilled').map(entry=>entry.value);
+  const complete=counts.length===inventory.length;
+  return send(res,200,{complete,collections:inventory.length,document_count:complete?counts.reduce((sum,count)=>sum+count,0):null});
+ }
  if(base===undefined&&pathname===undefined){
   return send(res,200,{bases:Object.entries(bases).map(([id,{name}])=>({id,name}))});
  }
