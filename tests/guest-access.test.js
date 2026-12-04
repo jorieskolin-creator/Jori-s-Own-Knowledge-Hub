@@ -191,3 +191,56 @@ test('Guest can run the fixed verification and read safe results while concurren
  assert.equal(displayed.payload.latest_current,true);
  assert.equal((await request(handler,{role:'admin'})).payload.latest.cases[0].title,'Private title marker');
 });
+
+test('Admin and Guest can browse and open only eligible Tier 2 documents through the Hub',async()=>{
+ process.env.LZ_KB_STORE_ID='store_tier2_lz';
+ process.env.AI_ASSESSMENT_KB_STORE_ID='store_tier2_ai';
+ const paths=['Root.pdf','nested/A & B.html','nested/deeper/Control.JSON','drafts/Hidden.pdf','nested/.internal/Hidden.json','Office.docx'];
+ const calls=[];
+ const handler=endpoint('knowledge-bases',{'@vercel/blob':{
+  list:async({storeId,cursor})=>{
+   assert.equal(storeId,'store_tier2_lz');
+   const first=cursor===undefined;
+   return {blobs:(first?paths.slice(0,2):paths.slice(2)).map(pathname=>({pathname,url:'https://storage.example/file'})),hasMore:first,cursor:first?'next':null};
+  },
+  get:async(pathname,options)=>{
+   calls.push({pathname,...options});
+   if(!paths.includes(pathname))return null;
+   return {stream:new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"active":false}'));controller.close()}})};
+  }
+ }});
+ const byBase={base:'landing-zone'};
+ const json={...byBase,pathname:'nested/deeper/Control.JSON'};
+ const denied=await request(handler,{query:json});
+ assert.equal(denied.status,401);
+ assert.equal(calls.length,0);
+ const hubs=(await request(handler,{role:'guest'})).payload.bases;
+ assert.equal(hubs.length,5);
+ const listing=await request(handler,{role:'guest',query:byBase});
+ assert.equal(listing.status,200);
+ assert.deepEqual(new Set(listing.payload.documents.map(d=>d.pathname)),new Set(paths.slice(0,3)));
+ assert.doesNotMatch(JSON.stringify(listing.payload),/storage\.example|store_tier2/);
+ for(const role of ['guest','admin']){
+  const response=await request(handler,{role,query:json});
+  assert.equal(response.status,200);
+  assert.equal(response.headers['content-type'],'application/json; charset=utf-8');
+  assert.match(response.headers['cache-control'],/private, no-store/);
+  assert.deepEqual(JSON.parse(response.body),{active:false});
+ }
+ assert.deepEqual(calls.at(-1),{pathname:json.pathname,storeId:'store_tier2_lz',access:'private'});
+ const formatCases=[['nested/A & B.html','text/html; charset=utf-8'],['Root.pdf','application/pdf']];
+ for(const [pathname,type] of formatCases){
+  const response=await request(handler,{role:'guest',method:'HEAD',query:{base:'ai-assessment',pathname}});
+  assert.equal(response.status,200);
+  assert.equal(response.body,'');
+  assert.equal(response.headers['content-type'],type);
+  assert.equal(calls.at(-1).access,'public');
+  if(type.startsWith('text/html'))assert.match(response.headers['content-security-policy'],/^sandbox; default-src 'none'/);
+ }
+ const previous=calls.length;
+ for(const pathname of [...paths.slice(3),'nested/../Root.pdf','https://storage.example/Root.pdf']){
+  assert.equal((await request(handler,{role:'guest',query:{...byBase,pathname}})).status,404);
+ }
+ assert.equal((await request(handler,{role:'guest',query:{...json,base:'__proto__'}})).status,404);
+ assert.equal(calls.length,previous);
+});
