@@ -6,7 +6,7 @@ function createLibraryTopicMap(root,onFilter){
  const headings={theme:$('theme-heading'),keyword:$('keyword-heading')};
  const canvas=$('connections'),network=$('network'),disclosure=$('map-disclosure');
  const browser=matchMedia('(max-width:740px)');
- let records=[],ranked={theme:[],keyword:[]},selection,applied=false,available;
+ let records=[],ranked={theme:[],keyword:[]},selection,applied=false,available,fullCounts;
  let animation;
  const other=type=>type==='theme'?'keyword':'theme';
  const labels={theme:'Themes',keyword:'Keywords'};
@@ -21,11 +21,14 @@ function createLibraryTopicMap(root,onFilter){
   }
   return found;
  }
- function rank(items,type){
+ function rank(items,type,scopeCounts){
   const counts=new Map();
   for(const record of items)for(const [key,label] of record[type]){
    if(!counts.has(key))counts.set(key,{type,key,label,count:0});
    counts.get(key).count++;
+  }
+  for(const item of counts.values()){
+   if(scopeCounts&&Object.hasOwn(scopeCounts,item.key))item.count=scopeCounts[item.key];
   }
   return [...counts.values()].sort((a,b)=>b.count-a.count||a.label.localeCompare(b.label));
  }
@@ -53,7 +56,14 @@ function createLibraryTopicMap(root,onFilter){
  }
  function render(focusSelected=false){
   const type=selection?.type,relatedType=type&&other(type);
-  const related=relatedType?rank(matches(),relatedType).slice(0,5):[];
+  let connectionCounts;
+  if(fullCounts&&selection){
+   const links=fullCounts.pairs;
+   connectionCounts=type==='theme'?(Object.hasOwn(links,selection.key)?links[selection.key]:null):
+    Object.fromEntries(Object.entries(links).filter(([,words])=>Object.hasOwn(words,selection.key))
+     .map(([theme,words])=>[theme,words[selection.key]]));
+  }
+  const related=relatedType?rank(matches(),relatedType,connectionCounts).slice(0,5):[];
   for(const [kind,list] of Object.entries(columns)){
    const connected=kind===relatedType;
    headings[kind].textContent=(connected?'Connected ':'')+(connected?labels[kind].toLowerCase():labels[kind]);
@@ -74,6 +84,9 @@ function createLibraryTopicMap(root,onFilter){
   $('topicStatus').textContent=available===undefined?'Loading published topics…':
    !available?'Published topics are temporarily unavailable.':
    disclosure.hidden?'No published topics are available for the documents you can open.':'';
+  $('map-note').textContent=fullCounts?
+   'Counts cover published Tier 1 documents across the Hub. Topics and connections reflect your access.':
+   'Line thickness shows how many documents share the theme and keyword. Topics come from published Tier 1 metadata.';
   scheduleDrawing();
  }
  function draw(){
@@ -121,7 +134,8 @@ function createLibraryTopicMap(root,onFilter){
    available=data?.available===true;
    records=available?(data.records||[]).map(row=>({id:row.id,
     theme:terms(row[fields.theme]),keyword:terms(row[fields.keyword])})):[];
-   ranked={theme:rank(records,'theme'),keyword:rank(records,'keyword')};
+   fullCounts=data?.full_counts;
+   ranked={theme:rank(records,'theme',fullCounts?.theme),keyword:rank(records,'keyword',fullCounts?.keyword)};
    if(selection===undefined)selection=ranked.theme[0];
    else if(selection&&!ranked[selection.type].some(topic=>topic.key===selection.key)){
     selection=null;applied=false;
@@ -132,7 +146,7 @@ function createLibraryTopicMap(root,onFilter){
    if(applied){selection=null;applied=false;render()}
   },
   reset(){
-   records=[];ranked={theme:[],keyword:[]};selection=undefined;applied=false;available=undefined;
+   records=[];ranked={theme:[],keyword:[]};selection=undefined;applied=false;available=undefined;fullCounts=undefined;
    render();
   }
  };

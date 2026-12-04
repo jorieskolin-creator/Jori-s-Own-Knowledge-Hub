@@ -75,3 +75,7 @@
  .map-disclosure>summary{display:list-item;cursor:pointer;color:var(--green);font-size:11px;font-weight:700;margin-bottom:6px}
  .body .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+.guest-notice{margin:0 0 14px;padding:10px 13px;border:1px solid #e6d7ab;border-left:3px solid #b98531;border-radius:8px;background:#fffbef}
+.guest-notice strong{color:#634b1e;font-size:12px}
+.guest-notice p{margin:2px 0 0;color:#685836;font-size:12px}

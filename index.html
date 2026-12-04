@@ -34,7 +34,9 @@
       <a id="description-link" href="/api/view?reference=architecture" target="_blank" rel="noopener noreferrer">Detailed Description of Knowledge Hub</a>
     </details>
   </aside>
-<main class="body"><header class="library-heading"><h1>Knowledge Hub</h1></header><div id="stats" class="stats" aria-label="Knowledge Hub inventory"></div>
+<main class="body"><header class="library-heading"><h1>Knowledge Hub</h1></header>
+<div class="guest-notice" id="guestNotice" role="note" hidden><strong>This is Guest mode</strong><p>Some documents are hidden or unavailable to read. Counts describe the full Knowledge Hub.</p></div>
+<div id="stats" class="stats" aria-label="Knowledge Hub inventory"></div>
 <section class="topic-map" hidden aria-labelledby="topics-heading" id="topicMap">
       <div class="topic-head">
         <div><h2 id="topics-heading">Themes and keywords</h2><p>Scroll the ranked list, or select a theme or keyword to see its top five connections.</p></div>
@@ -67,7 +69,7 @@ const SOLUTIONS=[
 {id:'ai-transformation-engine',name:'AI Transformation Engine'},
 {id:'cscf-demo',name:'CSCF Demo'}
 ];
-const $=id=>document.getElementById(id);let documents=[],area='all',solution=null,randomGolden=false,librarySession=0;let tierOneComplete=null,tierTwoInventory=null,topicDocumentIds=null;
+const $=id=>document.getElementById(id);let documents=[],area='all',solution=null,randomGolden=false,librarySession=0;let tierOneComplete=null,tierOneTotals=null,tierTwoInventory=null,topicDocumentIds=null;
 let solutionDocuments=false,baseView=null,baseRequest=0;
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n}
 function msg(text,warn=false){$('alert').replaceChildren();if(text)$('alert').append(el('div','status'+(warn?' warn':''),text))}
@@ -81,7 +83,7 @@ function showLogin(){
  librarySession++;
  const app=$('app');
  app.classList.add('hidden');delete app.dataset.role;
- documents=[];tierOneComplete=null;tierTwoInventory=null;topicDocumentIds=null;topicMap.reset();$('clearTopic').hidden=true;area='all';solution=null;randomGolden=false;solutionDocuments=false;baseView=null;baseRequest++;$('q').value='';
+ documents=[];tierOneComplete=null;tierOneTotals=null;tierTwoInventory=null;topicDocumentIds=null;topicMap.reset();$('clearTopic').hidden=true;area='all';solution=null;randomGolden=false;solutionDocuments=false;baseView=null;baseRequest++;$('q').value='';
  for(const id of ['nav','stats','cards','breadcrumbs'])$(id).replaceChildren();
  $('login').classList.remove('hidden');
  document.dispatchEvent(new Event('knowledge-hub-close'));
@@ -91,6 +93,7 @@ function showApp(role){
  const app=$('app');
  app.dataset.role=role;
  $('workspaceRole').textContent=role==='admin'?'Private admin workspace':'Guest workspace';
+ $('guestNotice').hidden=role!=='guest';
  for(const element of app.querySelectorAll('[data-admin-only]'))element.hidden=role!=='admin';
  $('login').classList.add('hidden');app.classList.remove('hidden');
  document.dispatchEvent(new Event('knowledge-hub-open'));
@@ -264,15 +267,12 @@ function draw(){
   for(const d of shown)cards.append(createDocCard(d));
 }
 function drawInventory(){
- const admin=$('app').dataset.role==='admin';
- const visible=documents.filter(doc=>!doc.golden_standard&&(admin||doc.access==='public'));
- const publicCount=visible.filter(doc=>doc.access==='public').length;
  const baseCount=tierTwoInventory?.complete?tierTwoInventory.document_count:null;
- const libraryCount=tierOneComplete?visible.length:null;
+ const libraryCount=tierOneTotals?tierOneTotals.public+tierOneTotals.protected:null;
  const total=libraryCount!==null&&baseCount!==null?libraryCount+baseCount:null;
  const cards=[
   ['All documents in Knowledge Hub',total,total===null?(tierOneComplete===false||tierTwoInventory?.complete===false?'Inventory unavailable':'Counting documents…'):'Across Tier 1 and Tier 2'],
-  ['Tier 1 · Main library',libraryCount,tierOneComplete?publicCount+' Public'+(admin?' · '+(visible.length-publicCount)+' Protected':''):tierOneComplete===false?'Some sources are unavailable':'Counting documents…'],
+  ['Tier 1 · Main library',libraryCount,tierOneTotals?tierOneTotals.public+' Public · '+tierOneTotals.protected+' Protected':tierOneComplete===false?'Some sources are unavailable':'Counting documents…'],
   ['Tier 2 · Knowledge Bases',baseCount,baseCount!==null?'Across '+tierTwoInventory.collections+' knowledge bases':tierTwoInventory?'Some knowledge bases are unavailable':'Counting documents…']
  ];
  $('stats').replaceChildren(...cards.map(([label,count,detail])=>{
@@ -291,13 +291,13 @@ async function refresh(){
   const result=await api('/api/documents?topics=1');
   if(current!==librarySession)return;
   if(result.role&&result.role!==$('app').dataset.role){location.reload();return}
-  documents=result.documents||[];tierOneComplete=result.inventory_complete===true;
+  documents=result.documents||[];tierOneComplete=result.inventory_complete===true;tierOneTotals=tierOneComplete?result.inventory_totals:null;
   topicDocumentIds=topicMap.update(result.topics);
   if(!topicDocumentIds)$('clearTopic').hidden=true;
   draw();msg(result.warnings?.length?result.warnings.join(' '):'',!!result.warnings?.length);
  }catch(e){
   if(current!==librarySession)return;
-  if(e.status===401)showLogin();else{tierOneComplete=false;topicDocumentIds=topicMap.update(null);$('clearTopic').hidden=true;draw();msg(e.message,true)}
+  if(e.status===401)showLogin();else{tierOneComplete=false;tierOneTotals=null;topicDocumentIds=topicMap.update(null);$('clearTopic').hidden=true;draw();msg(e.message,true)}
  }finally{
   await tierTwo;
   b.disabled=false;
