@@ -230,7 +230,7 @@
   if(!confirm('Approve and publish the complete saved Master Table? Draft and Obsolete document statuses remain unchanged.'))return;
   const button=byId('mtApprove');button.disabled=true;
   try{const out=await request('approve',{expected_etag:state.etag});await load();
-   message('Master Table approved and published: '+out.published_count+' entries.');}
+   message('Master Table approved and published: '+out.published_count+' entries.');document.dispatchEvent(new Event('knowledge-hub-published'));}
   catch(e){message(e.message,true)}finally{button.disabled=false}
  };
  byId('mtClose').onclick=()=>dialog.close();byId('mtSearch').oninput=render;byId('mtScope').onchange=render;byId('mtStatus').onchange=render;

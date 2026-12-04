@@ -4,7 +4,7 @@
 .gs-tag{display:inline-block;border-radius:20px;padding:2px 9px;font-size:12px;font-weight:750}.gs-tag-ok{background:#e5f5ee;color:#086b50}.gs-tag-warning{background:#fff3cd;color:#6a4709}.gs-tag-severe{background:#fbe7e9;color:#8c2636}.gs-comparison{margin:10px 0 14px}.gs-differences{border-collapse:collapse;width:100%;font-size:13px}.gs-differences th,.gs-differences td{text-align:left;vertical-align:top;padding:7px;border-bottom:1px solid #e1e8ef}
 .solution-link-status{margin-top:auto}.document-folder{overflow-wrap:anywhere}
 .login-options{display:flex;flex-wrap:wrap;gap:10px 16px;border:0;margin:18px 0;padding:0}.login-options legend{font-weight:650;margin-bottom:8px}.login-options label{display:inline-flex;align-items:center;gap:6px;padding:6px 0;cursor:pointer}.login-options input{width:auto;margin:0;accent-color:#086b50}#passwordLabel{display:block;font-size:13px;font-weight:650}#password{margin-top:5px}
-</style></head><body>
+</style><link rel="stylesheet" href="/library-dashboard.css"></head><body>
 <div id="login" class="login"><form class="loginbox" id="loginForm">
 <div class="brand">Knowledge<span>Hub</span></div>
 <h1>Sign in</h1>
@@ -18,13 +18,45 @@
 <button class="primary" type="submit" id="loginButton" disabled>Sign in</button>
 <p id="loginError" class="error" role="alert"></p>
 </form></div>
-<div id="app" class="shell hidden"><aside><div class="brand">Knowledge<span>Hub</span></div><div class="small" id="workspaceRole">Private admin workspace</div><nav id="nav" class="nav"></nav><div class="small" data-admin-only>Private documents in the original library require Admin access. Knowledge Bases are readable with Admin or Guest access.</div><button class="secondary" style="margin-top:25px" id="logout">Log out</button></aside><main class="body"><header><div class="eyebrow">Jori's Own Knowledge Hub</div><h1>Find the knowledge.<br>Keep the context.</h1><p>Browse Public documents and see which items require Admin access.</p></header><div id="stats" class="stats"></div><div class="controls"><input id="q" type="search" placeholder="Search documents, solutions and categories…" aria-label="Search documents"><button class="secondary" id="refresh">↻ Refresh Documents</button><button class="secondary" id="initialize" data-admin-only>Create Folder Structure</button></div><div id="alert" role="status"></div><section id="goldenStandards" class="gs-panel" aria-labelledby="goldenStandardsTitle">
+<div id="app" class="shell hidden"><aside class="library-navigation"><div class="brand">Knowledge<span>Hub</span></div><div class="small" id="workspaceRole">Private admin workspace</div><nav id="nav" class="nav"></nav><div class="small" data-admin-only>Private documents in the original library require Admin access. Knowledge Bases are readable with Admin or Guest access.</div><button class="secondary" style="margin-top:25px" id="logout">Log out</button></aside>
+<aside class="guide-rail" aria-label="Knowledge Hub guide">
+    <details class="guide" id="guide" open>
+      <summary>About Knowledge Hub</summary>
+      <p class="intro">Find documents and use source-backed evidence in research and assessments.</p>
+      <dl>
+        <dt>Chat</dt><dd>Ask questions in Knowledge Hub Chat and turn findings into a Word report.</dd>
+        <dt>MCP and API</dt><dd>Authorized tools can request governed evidence through the unified MCP endpoint. An API is a possible integration for other applications.</dd>
+        <dt>Documentation formats</dt><dd>The format policy covers PDF, HTML, Word (.docx), PowerPoint (.pptx), Markdown (.md) and JSON.</dd>
+        <dt>Retrieval and evidence</dt><dd>The published Master Table guides discovery of approved Tier 1 sources. HTML and PDF text search finds passages for integrity-checked evidence packages with source references.</dd>
+        <dt>Safety and privacy</dt><dd>Chat applies identity screening and moderation. The governed design checks evidence during acquisition and again after recovery. Release checks cover the exact material and its intended recipient.</dd>
+        <dt>Access and tiers</dt><dd>Tier 1 is the main library. Guests can open Public library files and supporting Tier 2 Knowledge Bases. Private library files require Admin access.</dd>
+      </dl>
+      <a id="description-link" href="/api/view?reference=architecture" target="_blank" rel="noopener noreferrer">Detailed Description of Knowledge Hub</a>
+    </details>
+  </aside>
+<main class="body"><header class="library-heading"><h1>Knowledge Hub</h1></header><div id="stats" class="stats" aria-label="Knowledge Hub inventory"></div>
+<section class="topic-map" hidden aria-labelledby="topics-heading" id="topicMap">
+      <div class="topic-head">
+        <div><h2 id="topics-heading">Themes and keywords</h2><p>Scroll the ranked list, or select a theme or keyword to see its top five connections.</p></div>
+        <button id="clean-map" class="map-toggle" type="button">Clean Map</button>
+      </div>
+      <p id="topicStatus" class="small" role="status"></p><details id="map-disclosure" class="map-disclosure" open>
+        <summary>Explore the topic map</summary>
+        <div class="network" id="network">
+          <canvas id="connections" aria-hidden="true"></canvas>
+          <div class="network-column"><h3 id="theme-heading">Themes</h3><div id="themes" class="node-list" role="group" aria-labelledby="theme-heading"></div></div>
+          <div class="network-column"><h3 id="keyword-heading">Connected keywords</h3><div id="keywords" class="node-list" role="group" aria-labelledby="keyword-heading"></div></div>
+        </div>
+        <p class="map-note" id="map-note">Line thickness shows how many documents share the theme and keyword. Topics come from published Tier 1 metadata.</p>
+      </details>
+    </section>
+<div class="controls"><input id="q" type="search" placeholder="Search documents, solutions and categories…" aria-label="Search documents"><button class="secondary" id="refresh">↻ Refresh Documents</button><button class="secondary" id="initialize" data-admin-only>Create Folder Structure</button></div><div id="alert" role="status"></div><section id="goldenStandards" class="gs-panel" aria-labelledby="goldenStandardsTitle">
 <div class="gs-header"><h2 id="goldenStandardsTitle">Golden Standards</h2><button id="runGoldenStandards" class="secondary" type="button">Run Golden Standards</button></div>
 <p id="goldenStandardsHealth" class="small" role="status">Checking status…</p>
 <p class="small">The ten GS-003 connector checks cover discovery, reference evidence and fixture exclusion. Use the ChatGPT runbook to review generated answers.</p>
 <div id="goldenStandardsNotice" class="small" role="status"></div><div id="goldenStandardsReports"></div>
-</section><div id="breadcrumbs" class="breadcrumb hidden"></div><div class="heading"><h2 id="heading">All documents</h2><span id="results" class="small"></span></div><div id="cards" class="grid"></div><div class="footer" data-admin-only>Document status reflects its source store. The Public store is openly accessible; the Private store requires authenticated delivery. Moving copies does not invalidate an old public URL: delete the old blob separately and verify revocation.</div></main></div>
-<script src="/solution-directory.js"></script><script>
+</section><div id="breadcrumbs" class="breadcrumb hidden"></div><div class="heading"><h2 id="heading">All documents</h2><span id="results" class="small"></span></div><button type="button" class="topic-chip" id="clearTopic" hidden></button><div id="cards" class="grid"></div><div class="footer" data-admin-only>Document status reflects its source store. The Public store is openly accessible; the Private store requires authenticated delivery. Moving copies does not invalidate an old public URL: delete the old blob separately and verify revocation.</div></main></div>
+<script src="/solution-directory.js"></script><script src="/library-topics.js"></script><script>
 const areas=[['all','All documents'],['Solutions','Solutions'],['Frameworks & Methods','Frameworks & Methods'],['General Presentations','General Presentations'],['Shared Knowledge','Shared Knowledge'],['Random','Random'],['Personal','Personal'],['Knowledge Bases','Knowledge Bases']];
 const SOLUTIONS=[
 {id:'scanner',name:'Scanner'},
@@ -35,15 +67,21 @@ const SOLUTIONS=[
 {id:'ai-transformation-engine',name:'AI Transformation Engine'},
 {id:'cscf-demo',name:'CSCF Demo'}
 ];
-const $=id=>document.getElementById(id);let documents=[],area='all',solution=null,randomGolden=false,librarySession=0;let counts={public:0,private:0,legacy:0};
+const $=id=>document.getElementById(id);let documents=[],area='all',solution=null,randomGolden=false,librarySession=0;let tierOneComplete=null,tierTwoInventory=null,topicDocumentIds=null;
 let solutionDocuments=false,baseView=null,baseRequest=0;
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n}
 function msg(text,warn=false){$('alert').replaceChildren();if(text)$('alert').append(el('div','status'+(warn?' warn':''),text))}
+const topicMap=createLibraryTopicMap($('topicMap'),(ids,label)=>{
+  topicDocumentIds=ids;area='all';solution=null;randomGolden=false;solutionDocuments=false;$('q').value='';
+  $('clearTopic').hidden=!ids;
+  if(ids)$('clearTopic').textContent=label+' ×';
+  draw();
+});
 function showLogin(){
  librarySession++;
  const app=$('app');
  app.classList.add('hidden');delete app.dataset.role;
- documents=[];area='all';solution=null;randomGolden=false;solutionDocuments=false;baseView=null;baseRequest++;$('q').value='';
+ documents=[];tierOneComplete=null;tierTwoInventory=null;topicDocumentIds=null;topicMap.reset();$('clearTopic').hidden=true;area='all';solution=null;randomGolden=false;solutionDocuments=false;baseView=null;baseRequest++;$('q').value='';
  for(const id of ['nav','stats','cards','breadcrumbs'])$(id).replaceChildren();
  $('login').classList.remove('hidden');
  document.dispatchEvent(new Event('knowledge-hub-close'));
@@ -57,7 +95,7 @@ function showApp(role){
  $('login').classList.add('hidden');app.classList.remove('hidden');
  document.dispatchEvent(new Event('knowledge-hub-open'));
  const base=new URLSearchParams(location.search).get('kb');
- if(base){area='Knowledge Bases';void openKnowledgeBase(base)}
+ if(base){area='Knowledge Bases';void openKnowledgeBase(base)}else draw();
 }
 async function api(url,options={}){
  const r=await fetch(url,{credentials:'same-origin',cache:'no-store',...options});
@@ -168,20 +206,18 @@ function showKnowledgeBases(cards,crumb){
 function draw(){
   const nav=$('nav');nav.replaceChildren();
   const visibleAreas=$('app').dataset.role==='admin'?areas:areas.filter(([key])=>key!=='Personal');
-  for(const [key,name] of visibleAreas){const b=el('button',key===area?'active':'',name);if(key===area)b.setAttribute('aria-current','page');b.onclick=()=>{area=key;solution=null;randomGolden=false;solutionDocuments=false;$('q').value='';if(key==='Knowledge Bases')void openKnowledgeBase(null);else draw()};nav.append(b)}
+  for(const [key,name] of visibleAreas){const b=el('button',key===area?'active':'',name);if(key===area)b.setAttribute('aria-current','page');b.onclick=()=>{area=key;solution=null;randomGolden=false;solutionDocuments=false;topicDocumentIds=null;topicMap.stopFiltering();$('clearTopic').hidden=true;$('q').value='';if(key==='Knowledge Bases')void openKnowledgeBase(null);else draw()};nav.append(b)}
   const directory=area==='Solutions'&&!solutionDocuments;
   const knowledgeBases=area==='Knowledge Bases';
   $('q').hidden=directory||knowledgeBases;
   const filter=$('q').value.trim().toLowerCase();
   const matches=d=>[d.title,d.group,d.category,d.pathname||''].join(' ').toLowerCase().includes(filter);
-  const filtered=documents.filter(d=>(area==='all'||d.category===area)&&matches(d));
+  const filtered=documents.filter(d=>(area==='all'||d.category===area)&&matches(d)&&(!topicDocumentIds||topicDocumentIds.has(d.id)));
+  $('topicMap').hidden=area!=='all';
   const crumb=$('breadcrumbs');crumb.replaceChildren();crumb.classList.add('hidden');
   const solutionName=SOLUTIONS.find(s=>s.id===solution)?.name||'Other Solutions';
   $('heading').textContent=solution&&area==='Solutions'?solutionName:area==='all'?'All documents':area;
-  $('stats').replaceChildren();
-  for(const [n,l] of [[documents.length,'Indexed documents'],[counts.public+counts.legacy,'Public'],[counts.private,'Protected'],[visibleAreas.length-2,'Categories']]){
-    const s=el('div','stat');s.append(el('strong','',n),el('span','',l));$('stats').append(s)
-  }
+  drawInventory();
   const cards=$('cards');cards.replaceChildren();
   if(knowledgeBases){showKnowledgeBases(cards,crumb);return}
   if(directory){showSolutionDirectory(cards,crumb);return}
@@ -227,19 +263,45 @@ function draw(){
   if(!shown.length){cards.append(el('p','small','No matching documents.'));return}
   for(const d of shown)cards.append(createDocCard(d));
 }
+function drawInventory(){
+ const admin=$('app').dataset.role==='admin';
+ const visible=documents.filter(doc=>!doc.golden_standard&&(admin||doc.access==='public'));
+ const publicCount=visible.filter(doc=>doc.access==='public').length;
+ const baseCount=tierTwoInventory?.complete?tierTwoInventory.document_count:null;
+ const libraryCount=tierOneComplete?visible.length:null;
+ const total=libraryCount!==null&&baseCount!==null?libraryCount+baseCount:null;
+ const cards=[
+  ['All documents in Knowledge Hub',total,total===null?(tierOneComplete===false||tierTwoInventory?.complete===false?'Inventory unavailable':'Counting documents…'):'Across Tier 1 and Tier 2'],
+  ['Tier 1 · Main library',libraryCount,tierOneComplete?publicCount+' Public'+(admin?' · '+(visible.length-publicCount)+' Protected':''):tierOneComplete===false?'Some sources are unavailable':'Counting documents…'],
+  ['Tier 2 · Knowledge Bases',baseCount,baseCount!==null?'Across '+tierTwoInventory.collections+' knowledge bases':tierTwoInventory?'Some knowledge bases are unavailable':'Counting documents…']
+ ];
+ $('stats').replaceChildren(...cards.map(([label,count,detail])=>{
+  const card=el('div','stat');card.append(el('span','stat-label',label),el('strong','',count??'—'),el('span','',detail));return card;
+ }));
+}
 async function refresh(){
  const b=$('refresh'),current=librarySession;
  b.disabled=true;msg('Loading document library…');
+ const summary=api('/api/knowledge-bases?summary=1').catch(()=>({complete:false}));
+ const tierTwo=summary.then(result=>{
+  if(current!==librarySession)return;
+  tierTwoInventory=result;drawInventory();
+ });
  try{
-  const result=await api('/api/documents');
+  const result=await api('/api/documents?topics=1');
   if(current!==librarySession)return;
   if(result.role&&result.role!==$('app').dataset.role){location.reload();return}
-  documents=result.documents||[];counts=result.counts||counts;draw();
-  msg(result.warnings?.length?result.warnings.join(' '):'',!!result.warnings?.length);
+  documents=result.documents||[];tierOneComplete=result.inventory_complete===true;
+  topicDocumentIds=topicMap.update(result.topics);
+  if(!topicDocumentIds)$('clearTopic').hidden=true;
+  draw();msg(result.warnings?.length?result.warnings.join(' '):'',!!result.warnings?.length);
  }catch(e){
   if(current!==librarySession)return;
-  if(e.status===401)showLogin();else msg(e.message,true);
- }finally{b.disabled=false}
+  if(e.status===401)showLogin();else{tierOneComplete=false;topicDocumentIds=topicMap.update(null);$('clearTopic').hidden=true;draw();msg(e.message,true)}
+ }finally{
+  await tierTwo;
+  b.disabled=false;
+ }
 }
 const loginEndpoints={admin:'/api/login',chat:'/api/chat?action=login',guest:'/api/guest-login'};
 const passwordLabels={admin:'Admin password',chat:'Chat password',guest:'Guest password'};
@@ -271,6 +333,8 @@ $('logout').onclick=async()=>{
  finally{$('logout').disabled=false}
 };
 $('q').oninput=draw;$('refresh').onclick=refresh;
+$('clearTopic').onclick=()=>{$('clean-map').click();$('q').focus()};
+document.addEventListener('knowledge-hub-published',()=>{if(!$('refresh').disabled)void refresh()});
 $('initialize').onclick=async()=>{if(!confirm('Create category and Solutions folder prefixes in both stores and a private Golden Standard folder? This writes .folder placeholders.'))return;$('initialize').disabled=true;try{const r=await api('/api/initialize-folders',{method:'POST'});msg('Created '+r.created+' of '+r.expected+' folder placeholders. '+(r.errors?.length?r.errors.join('; '):''),!!r.errors?.length)}catch(e){msg(e.message,true)}finally{$('initialize').disabled=false}};
 (async()=>{
  try{

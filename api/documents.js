@@ -1,6 +1,7 @@
 const {list}=require('@vercel/blob');
 const {send,libraryRole}=require('./_auth');
-const {isGoldenStandardPath}=require('./_master_table');
+const {isGoldenStandardPath,readMaster}=require('./_master_table');
+const {approvedIndex,isApproved}=require('./_approved_sources');
 const {isPersonalPath}=require('./_library_access');
 
 const CATS={
@@ -59,15 +60,17 @@ module.exports=async function(req,res){
   const role=libraryRole(req);
   if(!role)return send(res,401,{error:'Library sign-in required'});
   const warnings=[];
-  let publicDocs=[],privateDocs=[];
-  try{
-    publicDocs=await scan(process.env.PUBLIC_BLOB_STORE_ID||process.env.BLOB_STORE_ID||'store_6mg9Vu2ypJJMAwV3','public',role);
-  }catch{
+  const topicsRequested=req.query?.topics==='1';
+  const [publicScan,privateScan,publication]=await Promise.allSettled([
+    scan(process.env.PUBLIC_BLOB_STORE_ID||process.env.BLOB_STORE_ID||'store_6mg9Vu2ypJJMAwV3','public',role),
+    scan(process.env.PRIVATE_BLOB_STORE_ID||'store_YAAwH6FewcrImhA1','private',role),
+    topicsRequested?readMaster({fresh:true}):null
+  ]);
+  const publicDocs=publicScan.value??[],privateDocs=privateScan.value??[];
+  if(publicScan.status==='rejected'){
     warnings.push(role==='admin'?'Public storage unavailable. Check Blob project connection and credentials.':'Public documents are temporarily unavailable.');
   }
-  try{
-    privateDocs=await scan(process.env.PRIVATE_BLOB_STORE_ID||'store_YAAwH6FewcrImhA1','private',role);
-  }catch{
+  if(privateScan.status==='rejected'){
     warnings.push(role==='admin'?'Private storage unavailable. Check the Private Blob project connection and redeploy.':'Some locked document cards are temporarily unavailable.');
   }
   let legacy=[];
@@ -79,7 +82,23 @@ module.exports=async function(req,res){
       group:d.group||'Existing deployment',access:'public',url:d.url,updated:d.updated,origin:'legacy'
     }));
   }catch{}
+  const topics=topicsRequested?{available:false,records:[]}:null;
+  if(topics&&publication.status==='fulfilled'){
+    try{
+      const approved=approvedIndex(publication.value.table);
+      const accessible=role==='admin'?[...publicDocs,...privateDocs]:publicDocs;
+      topics.records=accessible.filter(doc=>isApproved(doc,approved)).map(({id})=>{
+        const {key_terms,themes}=approved.get(id);
+        return {id,key_terms,themes};
+      });
+      topics.available=true;
+    }catch{
+      // The library remains usable if the published topic metadata is unavailable.
+    }
+  }
   return send(res,200,{
+    ...(topics?{topics,inventory_complete:publicScan.status==='fulfilled'&&
+      (role==='guest'||privateScan.status==='fulfilled')}:{}),
     role,
     documents:[...publicDocs,...privateDocs,...legacy],
     counts:{public:publicDocs.length,private:privateDocs.length,legacy:legacy.length},
