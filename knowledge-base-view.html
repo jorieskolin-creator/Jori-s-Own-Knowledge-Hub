@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Knowledge Base Document · Knowledge Hub</title>
+<style>
+:root{color:#142840;background:#f7f9fb;font:15px/1.55 system-ui,sans-serif}body{margin:0}header{background:#fff;border-bottom:1px solid #e0e7ef;padding:14px 22px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}a{color:#087657}main{overflow-wrap:anywhere}iframe{display:block;width:100%;height:calc(100dvh - 75px);border:0;background:#fff}.message,.record{max-width:1000px;margin:24px auto;padding:0 20px}.record details,.field{border-left:2px solid #d5e5e0;margin:6px 0;padding-left:13px}.record summary{cursor:pointer;font-weight:650}.field{display:grid;grid-template-columns:minmax(110px,1fr) 3fr;gap:12px}.value{white-space:pre-wrap}.record button{font:inherit;color:#087657;background:#fff;border:1px solid #d3e0e8;padding:5px 10px;border-radius:6px;cursor:pointer}
+</style>
+</head>
+<body>
+<header><strong id="title">Knowledge Base Document</strong><a id="back" href="/">Knowledge Bases</a></header>
+<main id="content"><p class="message" role="status">Loading document…</p></main>
+<script>
+const params=new URLSearchParams(location.search);
+const base=params.get('base'),pathname=params.get('pathname');
+const back=document.getElementById('back'),main=document.getElementById('content');
+if(base)back.href='/?kb='+encodeURIComponent(base);
+function element(tag,text,className){
+ const node=document.createElement(tag);
+ if(text!==undefined)node.textContent=text;
+ if(className)node.className=className;
+ return node;
+}
+function field(label,value){
+ if(value===null||typeof value!=='object'){
+  const row=element('div',undefined,'field');
+  row.append(element('strong',label),element('span',typeof value==='string'?value||'""':String(value),'value'));
+  return row;
+ }
+ const section=element('details');
+ const size=Array.isArray(value)?value.length:Object.keys(value).length;
+ section.append(element('summary',label+' ('+size+')'));
+ if(!size)return section;
+ function expand(){
+  if(!section.open)return;
+  section.removeEventListener('toggle',expand);
+  const entries=Object.entries(value);
+  const more=element('button','Show more');
+  let offset=0;
+  function insert(){
+   for(const [key,item] of entries.slice(offset,offset+100)){
+    section.insertBefore(field(Array.isArray(value)?'Item '+(Number(key)+1):key,item),more);
+   }
+   offset+=100;
+   if(offset>=size)more.remove();
+  }
+  more.type='button';more.onclick=insert;section.append(more);insert();
+ }
+ section.addEventListener('toggle',expand);
+ return section;
+}
+async function openDocument(){
+ if(!base||!pathname)throw Error('This document link is incomplete.');
+ const url='/api/knowledge-bases?'+new URLSearchParams({base,pathname});
+ const json=/\.json$/i.test(pathname);
+ const response=await fetch(url,{method:json?'GET':'HEAD',cache:'no-store'});
+ if(response.status===401)throw Error('Sign in to Knowledge Hub to open this document.');
+ if(response.status===404)throw Error('Document not found.');
+ if(!response.ok)throw Error('The knowledge base is temporarily unavailable.');
+ if(!json){
+  const frame=element('iframe');
+  frame.title='Document preview';frame.referrerPolicy='no-referrer';
+  if(!/\.pdf$/i.test(pathname))frame.setAttribute('sandbox','');
+  frame.src=url;
+  main.replaceChildren(frame);
+ }else{
+  let data;
+  try{data=await response.json()}catch{throw Error('This file could not be read as JSON.');}
+  const record=element('section',undefined,'record');
+  const body=field('Document',data);
+  record.append(body);main.replaceChildren(record);
+  if(body.tagName==='DETAILS')body.open=true;
+ }
+ document.getElementById('title').textContent=pathname.split('/').pop();
+}
+openDocument().catch(error=>main.replaceChildren(element('p',error.message,'message')));
+</script>
+</body>
+</html>
