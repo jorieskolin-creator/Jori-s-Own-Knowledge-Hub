@@ -130,17 +130,25 @@ test('Invalid IDs and arbitrary paths are rejected before any source is retrieve
   await assert.rejects(()=>h.retrieve({query:'governance',ids:[id]}));
  }
 });
-test('Unified tool list exposes exactly seven governed operations, no raw reading',async()=>{
+test('Unified tool list exposes governed operations, including Scanner, with no raw reading',async()=>{
  const resp=await rpc(handler,'tools/list');
  assert.equal(resp.status,200);
  const names=resp.body.result.tools.map(x=>x.name);
- assert.equal(names.length,7);
+ assert.equal(names.length,8);
+ assert.ok(names.includes('retrieve_scanner_evidence'));
  assert.ok(!names.includes('get_document'));
  assert.ok(!names.includes('search_content'));
  assert.ok(!names.includes('get_document_structure'));
  assert.ok(resp.body.result.tools.every(t=>t.securitySchemes?.[0]?.type==='oauth2'));
  const discovery=resp.body.result.tools.find(t=>t.name==='discover_sources');
  assert.match(discovery.inputSchema.properties.query.description,/20 distinct searchable terms/);
+});
+test('Scanner retrieval requires the Unified OAuth audience',async()=>{
+ const result=await rpc(handler,'tools/call',{
+  name:'retrieve_scanner_evidence',arguments:{query:'automation',kind:'foresight',subject:'automation'}
+ });
+ assert.equal(result.body.result.isError,true);
+ assert.match(result.body.result.content[0].text,/Authorization required/);
 });
 test('Unified endpoint reports the violated input rule before accessing storage',async()=>{
  const login=bearer(OAuth.UNIFIED_RESOURCE);

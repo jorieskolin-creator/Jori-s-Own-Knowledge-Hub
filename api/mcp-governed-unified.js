@@ -6,6 +6,7 @@ const governed=require('./_governed_evidence');
 const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_DOCUMENTS}=require('./_content_search');
 const {MODES}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
+const {createScannerService}=require('./_scanner_service');
 const VERSION='2025-03-26';
 const READ_ONLY={readOnlyHint:true};
 const SECURITY=[{type:'oauth2',scopes:['documents:read']}];
@@ -32,7 +33,9 @@ const TOOLS=[
  tool('retrieve_topic_evidence','Discover Approved sources across both scopes and acquire one governed package from up to four top-ranked candidates. '+QUERY_GUIDANCE,
   {query:QUERY,mode:MODE},['query']),
  tool('verify_coverage','Recheck deterministic integrity for 1–4 Approved Public/Private sources and return coverage diagnostics. '+QUERY_GUIDANCE,
-  {query:QUERY,ids:IDS,mode:MODE},['query','ids'])
+  {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
+ tool('retrieve_scanner_evidence','Retrieve processed Scanner company or foresight records as governed evidence. Company requires an exact company name. Foresight requires the theme slug. Foresight is general context, not company-specific evidence. '+QUERY_GUIDANCE,
+  {query:QUERY,kind:{type:'string',enum:['company','foresight']},subject:{type:'string',minLength:1,maxLength:200},mode:MODE},['query','kind','subject'])
 ];
 function send(res,status,value){
  res.statusCode=status;res.setHeader('Content-Type','application/json; charset=utf-8');
@@ -43,6 +46,7 @@ function rpc(id,value){return {jsonrpc:'2.0',id,...value};}
 function result(value){return {isError:false,structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]};}
 function fail(message){return {isError:true,content:[{type:'text',text:message}]};}
 const service=createService();
+const scanner=createScannerService();
 module.exports=async function(req,res){
  res.setHeader('Cache-Control','no-store');
  if(req.method==='OPTIONS'){res.statusCode=204;return res.end();}
@@ -69,12 +73,12 @@ module.exports=async function(req,res){
  if(!data.params||typeof data.params.name!=='string')
   return send(res,200,rpc(id,{error:{code:-32602,message:'Invalid tool parameters'}}));
  const name=data.params.name;
- if(!governed.allowed(name))return send(res,200,rpc(id,{result:fail('Operation not available in governed evidence-only mode')}));
+ if(!governed.allowed(name)&&name!=='retrieve_scanner_evidence')return send(res,200,rpc(id,{result:fail('Operation not available in governed evidence-only mode')}));
  try{
   const args=data.params.arguments??{};
   if(typeof args!=='object'||Array.isArray(args))
    throw new RequestInputError('ARGUMENTS_TYPE','Tool arguments must be a JSON object.');
-  const value=await service.execute(name,args);
+  const value=name==='retrieve_scanner_evidence'?await scanner.retrieve(args):await service.execute(name,args);
   return send(res,200,rpc(id,{result:result(value)}));
  }catch(e){
   if(e instanceof RequestInputError){

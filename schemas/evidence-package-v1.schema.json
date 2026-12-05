@@ -189,7 +189,8 @@
         "document_type": {
           "enum": [
             "html",
-            "pdf"
+            "pdf",
+            "json"
           ]
         },
         "original_file_sha256": {
@@ -305,6 +306,8 @@
             "null"
           ]
         },
+        "json_pointer": {"type": "string"},
+        "scanner_context": {"type": "object"},
         "score": {
           "type": "number"
         },
