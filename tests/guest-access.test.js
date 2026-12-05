@@ -215,7 +215,9 @@ test('Admin and Guest can browse and open only eligible Tier 2 documents through
  assert.equal(denied.status,401);
  assert.equal(calls.length,0);
  const hubs=(await request(handler,{role:'guest'})).payload.bases;
- assert.equal(hubs.length,5);
+ assert.equal(hubs.length,6);
+ assert.deepEqual(hubs.find(base=>base.id==='scanner'),{id:'scanner',name:'The Scanner',
+  description:'Company analysis, market intelligence and foresight information produced by The Scanner.'});
  const listing=await request(handler,{role:'guest',query:byBase});
  assert.equal(listing.status,200);
  assert.deepEqual(new Set(listing.payload.documents.map(d=>d.pathname)),new Set(paths.slice(0,3)));
@@ -287,7 +289,7 @@ test('Dashboard topics come from current, published and accessible Tier 1 docume
 });
 
 test('Tier 2 dashboard counts only browseable files and withholds an incomplete total',async()=>{
- const keys=['LZ_KB_STORE_ID','SAE_KB_STORE_ID','AI_ASSESSMENT_KB_STORE_ID','FINOPS_ENGINE_KB_STORE_ID','ADAPTABILITY_KB_STORE_ID'];
+ const keys=['LZ_KB_STORE_ID','SAE_KB_STORE_ID','AI_ASSESSMENT_KB_STORE_ID','FINOPS_ENGINE_KB_STORE_ID','ADAPTABILITY_KB_STORE_ID','SCANNER_KB_STORE_ID'];
  const prior=keys.map(key=>process.env[key]);
  for(const [i,key] of keys.entries())process.env[key]='store_dashboard_'+i;
  let fail=false;
@@ -302,12 +304,41 @@ test('Tier 2 dashboard counts only browseable files and withholds an incomplete 
  try{
   assert.equal((await request(handler,{query:{summary:'1'}})).status,401);
   assert.deepEqual((await request(handler,{role:'guest',query:{summary:'1'}})).payload,
-   {complete:true,collections:5,document_count:10});
+   {complete:true,collections:6,document_count:12});
   fail=true;
   assert.deepEqual((await request(handler,{role:'admin',query:{summary:'1'}})).payload,
-   {complete:false,collections:5,document_count:null});
+   {complete:false,collections:6,document_count:null});
  }finally{
   for(const [i,key] of keys.entries())if(prior[i]===undefined)delete process.env[key];else process.env[key]=prior[i];
+ }
+});
+
+test('Scanner Knowledge Base lists and opens JSON for signed-in guests',async()=>{
+ const previous=process.env.SCANNER_KB_STORE_ID;
+ process.env.SCANNER_KB_STORE_ID='store_scanner';
+ const path='foresight_kb/trends.json';
+ const calls=[];
+ const handler=endpoint('knowledge-bases',{'@vercel/blob':{
+  list:async({storeId})=>{
+   assert.equal(storeId,'store_scanner');
+   return {blobs:[{pathname:path},{pathname:'drafts/hidden.json'}]};
+  },
+  get:async(pathname,options)=>{
+   calls.push({pathname,...options});
+   return {stream:new Blob(['{"signals":[{"status":"active_context"}]}']).stream()};
+  }
+ }});
+ try{
+  assert.equal((await request(handler,{query:{base:'scanner'}})).status,401);
+  const listing=await request(handler,{role:'guest',query:{base:'scanner'}});
+  assert.deepEqual(listing.payload.documents.map(doc=>doc.pathname),[path]);
+  const opened=await request(handler,{role:'guest',query:{base:'scanner',pathname:path}});
+  assert.equal(opened.status,200);
+  assert.equal(JSON.parse(opened.body).signals[0].status,'active_context');
+  assert.deepEqual(calls,[{pathname:path,storeId:'store_scanner',access:'public'}]);
+ }finally{
+  if(previous===undefined)delete process.env.SCANNER_KB_STORE_ID;
+  else process.env.SCANNER_KB_STORE_ID=previous;
  }
 });
 
