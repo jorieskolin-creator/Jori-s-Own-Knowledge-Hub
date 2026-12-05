@@ -187,7 +187,9 @@ function showKnowledgeBases(cards,crumb){
   if(!view.base){
     for(const base of view.bases||[]){
       const button=el('button','card foldercard');button.type='button';
-      button.append(el('h3','',base.name),el('span','foldercount','Browse documents →'));
+      button.append(el('h3','',base.name));
+      if(base.description)button.append(el('div','folder-summary',base.description));
+      button.append(el('span','foldercount','Browse documents →'));
       button.onclick=()=>openKnowledgeBase(base.id);cards.append(button);
     }
     return;

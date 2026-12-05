@@ -9,7 +9,9 @@ const bases={
  'ai-governance':{name:'AI Governance',key:'SAE_KB_STORE_ID',access:'private'},
  'ai-assessment':{name:'AI Assessment',key:'AI_ASSESSMENT_KB_STORE_ID',access:'public'},
  'finops':{name:'FinOps',key:'FINOPS_ENGINE_KB_STORE_ID',access:'private'},
- 'adaptability':{name:'Adaptability',key:'ADAPTABILITY_KB_STORE_ID',access:'public'}
+ 'adaptability':{name:'Adaptability',key:'ADAPTABILITY_KB_STORE_ID',access:'public'},
+ 'scanner':{name:'The Scanner',key:'SCANNER_KB_STORE_ID',access:'public',
+  description:'Company analysis, market intelligence and foresight information produced by The Scanner.'}
 };
 const excludedFolders=new Set(['_knowledge-system','personal','06-personal','draft','drafts','archive','archives','obsolete','fixture','fixtures','test','tests','golden-standard','golden-standards']);
 const types={pdf:'application/pdf',html:'text/html; charset=utf-8',json:'application/json; charset=utf-8'};
@@ -62,7 +64,7 @@ module.exports=async function(req,res){
   return send(res,200,{complete,collections:inventory.length,document_count:complete?counts.reduce((sum,count)=>sum+count,0):null});
  }
  if(base===undefined&&pathname===undefined){
-  return send(res,200,{bases:Object.entries(bases).map(([id,{name}])=>({id,name}))});
+  return send(res,200,{bases:Object.entries(bases).map(([id,{name,description}])=>({id,name,...(description?{description}:{})}))});
  }
  if(typeof base!=='string'||!Object.hasOwn(bases,base))return send(res,404,{error:'Knowledge base not found'});
  const {name,key,access}=bases[base];
