@@ -194,7 +194,7 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
       res.setHeader('Set-Cookie',auth.cookie(result.token,auth.SESSION_MS/1000));
       return send(res,200,{authenticated:true,expiresAt:result.expiresAt,pdfs:!publicOnly()&&pdfEnabled(),word:wordEnabled()});
     }catch(error){
-      if(error instanceof ChatLimit)return retry(res,error.retryAt,'Chat limit reached. Try again after the indicated wait.');
+      if(error instanceof ChatLimit)return retry(res,error.retryAt,error.message);
       if(error instanceof ChatPdfError)return send(res,400,{error:error.message});
       if(error instanceof ChatPolicy){
         const message=error.reason==='question_identifier'

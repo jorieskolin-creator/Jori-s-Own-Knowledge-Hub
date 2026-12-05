@@ -77,3 +77,38 @@ test('A Word export can run after the question limit and uses its own request al
   await assert.rejects(()=>acquireSlot(req,session,state,'key',500000,0),ChatLimit);
   assert.equal(data['cost:'+Math.floor(now/86400000)].count,2500000);
 });
+test('Question limits follow the IP across sessions and the shared allowance resets at midnight UTC',async t=>{
+  for(const key of ['CHAT_DAILY_BUDGET_MICRO_EUR','CHAT_DAILY_BUDGET_MICRO_USD']){
+    const original=process.env[key];
+    delete process.env[key];
+    t.after(()=>{if(original!==undefined)process.env[key]=original;});
+  }
+  const start=Date.UTC(2026,11,5,14),reset=Date.UTC(2026,11,6);
+  let now=start;
+  const data={};
+  const state={transact:async fn=>fn(data,now)?.value};
+  function slot(id,ip='192.0.2.1'){
+    data['session:'+id]??={until:now+30*60000};
+    const session={id,exp:data['session:'+id].until};
+    return acquireSlot({headers:{'x-vercel-forwarded-for':ip}},session,state,'key');
+  }
+  for(const id of ['one','two','three']){
+    for(let i=0;i<5;i++)await (await slot(id))();
+  }
+  await assert.rejects(()=>slot('new'),{name:'Error',message:/IP address.*rate limit/,retryAt:start+60000});
+  now+=60000;
+  for(const id of ['one','two','three']){
+    for(let i=0;i<5;i++)await (await slot(id))();
+  }
+  now+=60000;
+  await assert.rejects(()=>slot('new'),{name:'Error',message:/IP address.*daily question limit/,retryAt:reset});
+  for(let i=0;i<30;i++){
+    now=start+(2+Math.floor(i/5))*60000;
+    await (await slot('other','192.0.2.2'))();
+  }
+  assert.equal(data['cost:'+Math.floor(now/86400000)].count,30000000);
+  await assert.rejects(()=>slot('fresh','192.0.2.3'),{name:'Error',message:/shared daily usage allowance/,retryAt:reset});
+  now=reset;
+  await (await slot('next-day'))();
+  assert.equal(data['cost:'+Math.floor(now/86400000)].count,500000);
+});

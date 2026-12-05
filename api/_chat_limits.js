@@ -4,44 +4,47 @@ const {clientKey}=require('./_chat_auth');
 const {ChatPolicy}=require('./_chat_privacy');
 
 const MINUTE=60000,DAY=86400000,LEASE_MS=120000;
-const RESERVE_MICRO_USD=500000;
+const RESERVATION_MICRO_EUR=500000,DEFAULT_BUDGET_MICRO_EUR=30000000;
+const DAILY_QUESTION_LIMIT=30;
 class ChatLimit extends Error{
-  constructor(retryAt){super('Chat limit reached');this.retryAt=retryAt;}
+  constructor(retryAt,message){super(message);this.retryAt=retryAt;}
 }
 function spendCap(){
-  const value=Number(process.env.CHAT_DAILY_BUDGET_MICRO_USD||5000000);
-  if(!Number.isSafeInteger(value)||value<RESERVE_MICRO_USD)throw Error('Invalid Chat budget');
+  const value=Number(process.env.CHAT_DAILY_BUDGET_MICRO_EUR||process.env.CHAT_DAILY_BUDGET_MICRO_USD||DEFAULT_BUDGET_MICRO_EUR);
+  if(!Number.isSafeInteger(value)||value<RESERVATION_MICRO_EUR)throw Error('Invalid Chat budget');
   return value;
 }
-async function acquireSlot(req,session,state,key,cap=spendCap(),reservation=RESERVE_MICRO_USD){
+async function acquireSlot(req,session,state,key,cap=spendCap(),reservation=RESERVATION_MICRO_EUR){
   const lease=randomUUID();
   const result=await state.transact((data,now)=>{
     if(data['session:'+session.id]?.until!==session.exp)
       return {write:false,value:{signedOut:true}};
     const activeKey='active:'+session.id;
-    if(data[activeKey])return {write:false,value:{retryAt:data[activeKey].until}};
+    if(data[activeKey])return {write:false,value:{retryAt:data[activeKey].until,message:'This Chat session is already processing a request.'}};
     const minute=Math.floor(now/MINUTE),day=Math.floor(now/DAY);
+    const client=clientKey(req,key,now),nextMinute=(minute+1)*MINUTE,nextDay=(day+1)*DAY;
     const checks=reservation===0?[
-      ['exportminute:'+session.id+':'+minute,5,1,(minute+1)*MINUTE],
-      ['exportday:'+session.id+':'+day,30,1,(day+1)*DAY],
-      ['exportip:'+clientKey(req,key,now)+':'+minute,15,1,(minute+1)*MINUTE]
+      ['exportminute:'+session.id+':'+minute,5,1,nextMinute,'This Chat session has reached its Word download rate limit.'],
+      ['exportday:'+session.id+':'+day,30,1,nextDay,'This Chat session has reached its daily Word download limit.'],
+      ['exportip:'+client+':'+minute,15,1,nextMinute,'This IP address has reached its Word download rate limit.']
     ]:[
-      ['rminute:'+session.id+':'+minute,5,1,(minute+1)*MINUTE],
-      ['rday:'+session.id+':'+day,30,1,(day+1)*DAY],
-      ['rip:'+clientKey(req,key,now)+':'+minute,15,1,(minute+1)*MINUTE],
-      ['cost:'+day,cap,reservation,(day+1)*DAY]
+      ['rminute:'+session.id+':'+minute,5,1,nextMinute,'This Chat session has reached its question rate limit.'],
+      ['rday:'+session.id+':'+day,DAILY_QUESTION_LIMIT,1,nextDay,'This Chat session has reached its daily question limit.'],
+      ['rip:'+client+':'+minute,15,1,nextMinute,'This IP address has reached its question rate limit.'],
+      ['ripday:'+client,DAILY_QUESTION_LIMIT,1,nextDay,'This IP address has reached its daily question limit.'],
+      ['cost:'+day,cap,reservation,nextDay,'Chat has reached its shared daily usage allowance.']
     ];
-    let retryAt=0;
-    for(const [counter,max,increment,until] of checks){
-      if((data[counter]?.count||0)+increment>max)retryAt=Math.max(retryAt,until);
+    let retry;
+    for(const [counter,max,increment,until,message] of checks){
+      if((data[counter]?.count||0)+increment>max&&(!retry||until>retry.retryAt))retry={retryAt:until,message};
     }
-    if(retryAt)return {write:false,value:{retryAt}};
+    if(retry)return {write:false,value:retry};
     for(const [counter,,increment,until] of checks)data[counter]={count:(data[counter]?.count||0)+increment,until};
     data[activeKey]={lease,until:now+LEASE_MS};
     return {value:{}};
   });
   if(result.signedOut)return null;
-  if(result.retryAt)throw new ChatLimit(result.retryAt);
+  if(result.retryAt)throw new ChatLimit(result.retryAt,result.message);
   return async()=>state.transact(data=>{
     const id='active:'+session.id;
     if(data[id]?.lease!==lease)return {write:false};
@@ -61,4 +64,4 @@ async function reserveDisclosure(session,state,key,usage){
     for(const [name,count] of updates)data[name]={count,until:session.exp};
   });
 }
-module.exports={acquireSlot,reserveDisclosure,ChatLimit,RESERVE_MICRO_USD};
+module.exports={acquireSlot,reserveDisclosure,ChatLimit};
