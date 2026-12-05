@@ -23,7 +23,7 @@ Chat adds source details after answer verification. Public citations open in the
 | Input and output | Local identifier checks precede provider calls. The configured moderation provider checks requests before retrieval, then assesses screened passages and the generated response. The model verifier checks claim support and disclosure. Reproduce-document requests, long verbatim overlap and cumulative per-source copying are restricted. |
 | PDF | The upload feature remains disabled in production. The implementation limits uploads to two PDFs subject to a 4 MB multipart limit, 40 pages each, and extraction quotas. A child process without ambient credentials parses text in memory and is killed on completion, error, deadline, or cancellation. Neither original files nor extracted text enter the Hub catalogue or persistence. Image-only pages are reported as a limitation. |
 | Word | A generated Office document is rendered locally through WebAssembly and counted before download. The reference-renderer maximum is 25 pages. The download control reports errors beside the answer and provides a save link when the file is ready. Citation links use the Knowledge Hub viewers. Protected citations in a saved report use opaque links that require an Admin library session. |
-| Usage | Atomic rate and concurrency controls apply before retrieval and model calls. One shared daily pre-charge budget covers worst-case request costs. The default reservation is $0.50 per accepted request against a $5.00 daily limit, including failed requests. Recalibrate against the verified provider routes before widening access. |
+| Usage | Chat accepts up to five questions per minute per session, 15 per minute per IP, and 30 per UTC day per session and per IP. One request can run per session. The shared daily allowance reserves €0.50 per accepted question against a €30 default, including questions that fail after acceptance. These are internal reservations. Word downloads use a separate request allowance. |
 
 ## Server configuration
 
@@ -33,6 +33,7 @@ Chat adds source details after answer verification. Public citations open in the
 | GUEST_CHAT_PASSWORD | Separate credential selecting the Guest Chat scope. |
 | SESSION_SECRET | Existing Knowledge Hub secret used to sign sessions. |
 | KNOWLEDGE_HUB_API_KEY | Existing key used for OpenAI moderation and answering over approved Public evidence. |
+| CHAT_DAILY_BUDGET_MICRO_EUR | Optional override for the shared daily reservation allowance in millionths of a euro. The default is `30000000`. An environment using only the legacy `CHAT_DAILY_BUDGET_MICRO_USD` setting retains its configured reservation count. |
 | CHAT_OPENAI_PRIVATE_ENABLED | When set to `true`, authorizes the configured OpenAI moderation, answer, and verification operations to receive screened Private evidence. Confirm the recipient's permitted data and retention settings before enabling. Gemini uses its separate existing route and data-class settings. |
 
 

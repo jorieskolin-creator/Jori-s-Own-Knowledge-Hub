@@ -19,6 +19,14 @@ let expiresAt=null;
 const wordFiles=new Map();
 const wordMime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+function retryNotice(header){
+  const seconds=Number(header);
+  if(!Number.isSafeInteger(seconds)||seconds<1)return '';
+  if(seconds<=120)return ' Try again in '+seconds+(seconds===1?' second.':' seconds.');
+  const retryAt=new Date(Date.now()+seconds*1000);
+  const localTime=new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(retryAt);
+  return ' Try again after '+localTime+'.';
+}
 async function chatRequest(action,body,signal){
   const options={cache:'no-store',signal};
   if(body!==undefined){
@@ -40,9 +48,8 @@ async function chatRequest(action,body,signal){
   const result=await response.json().catch(()=>null);
   if(!response.ok){
     if(response.status===401&&action!=='login')showSession({authenticated:false});
-    const wait=response.headers.get('Retry-After');
     const fallback=action==='export'?'The Word download is temporarily unavailable.':'Chat temporarily unavailable.';
-    throw Error((result?.error||fallback)+(wait?' Try again in '+wait+' seconds.':''));
+    throw Error((result?.error||fallback)+retryNotice(response.headers.get('Retry-After')));
   }
   if(!result)throw Error('The Chat response could not be read.');
   return result;
