@@ -42,7 +42,7 @@ test('Chat uses the existing configured password, rejects cross-origin requests 
   const handler=createHandler({state:memoryState()});
   const shell=await request(handler,'shell');
   assert.equal(shell.statusCode,200);
-  assert.match(shell.payload,/Answers use approved Public sources/);
+  assert.match(shell.payload,/Chat searches approved Public documents.*Scanner Foresight signals/);
   assert.equal((await request(handler,'probe','POST')).statusCode,404);
   assert.equal((await request(handler,'login','POST',{origin:'https://other.test',password:'synthetic-password'})).statusCode,403);
   const logged=await request(handler,'login','POST',{password:'synthetic-password'});

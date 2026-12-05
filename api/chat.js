@@ -23,7 +23,12 @@ function chatShell(res,publicOnly){
 <meta name="robots" content="noindex, nofollow"><title>Ask Knowledge Hub</title>
 <link rel="stylesheet" href="/knowledge-chat.css"><script src="/knowledge-chat.js" defer></script></head>
 <body><main><a class="chat-back" href="/">Back to Knowledge Hub</a><header><h1>Ask Knowledge Hub</h1><button id="chat-logout" type="button" hidden>End Chat session</button></header>
-<p class="hint">${publicOnly?'Answers use approved Public sources.':'Answers use approved Public and Private sources outside Personal.'}</p>
+<section class="chat-intro" aria-label="About Knowledge Hub Chat">
+<p>Chat searches ${publicOnly?'approved Public documents':'approved Public and Private documents outside Personal'} in Knowledge Hub and relevant Scanner Foresight signals.</p>
+<details open><summary>How Chat works</summary>
+<p><strong>Answers and privacy.</strong> The Hub extracts passages locally and checks questions, passages, and draft answers for identifiers and harmful content. GenAI drafts answers from screened evidence and checks claims against their citations. Original documents stay in their source stores.</p>
+<p><strong>Evidence and access.</strong> Expand Evidence under a supported answer for citations and source links. Use your library sign-in to see available Master Table summaries and open Knowledge Base sources. Guests can open Public originals. Private originals require Admin sign-in. Other readers see a generic reference for protected sources.</p>
+</details></section>
 <form id="chat-login" hidden><label for="chat-password">Chat password</label>
 <div class="login-fields"><input id="chat-password" type="password" required maxlength="1024" autocomplete="current-password"><button class="primary">Sign in</button></div></form>
 <section id="chat-workspace" hidden>

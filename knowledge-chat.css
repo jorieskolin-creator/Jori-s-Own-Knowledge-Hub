@@ -4,6 +4,11 @@ body{margin:0}
 main{max-width:48rem;margin:clamp(1rem,6vh,4rem) auto;padding:clamp(1rem,4vw,2rem)}
 header{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-bottom:1px solid #cbdad2;padding-bottom:1rem;margin-bottom:1.5rem}
 .chat-back{display:inline-block;margin-bottom:1rem;color:#185748}
+.chat-intro{background:#e8f0ec;border:1px solid #d5e4dc;border-radius:.8rem;margin-bottom:1.5rem;padding:.8rem 1rem;font-size:.94rem}
+.chat-intro p{margin:0}
+.chat-intro details{margin-top:.55rem}
+.chat-intro summary{cursor:pointer;font-weight:600;color:#185748}
+.chat-intro details p{margin-top:.5rem}
 #chat-question-form{margin-top:1.5rem}
 .chat-export{margin-top:.75rem}
 .chat-export a{margin-inline-start:.75rem;color:#185748}
