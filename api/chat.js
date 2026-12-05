@@ -70,22 +70,37 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
     if(!report)return send(res,400,{error:'This answer is unavailable for export'});
     const release=await acquireSlot(req,session,state,config.key,undefined,0);
     if(!release)return send(res,401,{error:'Sign in to use Chat'});
+    let bytes;
+    let stage='source recheck';
     try{
       const hub=evidenceFor({publicOnly:publicOnly()});
       const versions=new Map(report.versions);
       const checkSources=()=>hub.assertCurrent(report.sourceChecks,versions);
       await checkSources();
-      const bytes=await reportFor(report.answer);
+      stage='render';
+      bytes=await reportFor(report.answer);
+      stage='source recheck';
       await checkSources();
-      if(!(await active()))return send(res,401,{error:'Sign in to use Chat'});
-      return sendReport(res,bytes);
+    }catch(error){
+      if(error instanceof ChatPolicy)throw error;
+      console.warn('Chat Word export failed during '+stage);
+      const message=stage==='render'?'The Word file could not be prepared. Try downloading again.'
+        :'Could not recheck the evidence for this answer. Try again or ask the question again.';
+      return send(res,503,{error:message});
     }finally{await release().catch(()=>{});}
+    if(!(await active()))return send(res,401,{error:'Sign in to use Chat'});
+    return sendReport(res,bytes);
   }
   async function answer(req,res,config){
     const session=await auth.activeSession(req,state,config.key);
     if(!session)return send(res,401,{error:'Sign in to use Chat'});
     const release=await acquireSlot(req,session,state,config.key);
     if(!release)return send(res,401,{error:'Sign in to use Chat'});
+    let slotReleased=false;
+    const releaseSlot=async()=>{
+      await release().catch(()=>{});
+      slotReleased=true;
+    };
     const closed=new AbortController();
     const onClose=()=>closed.abort();
     res.once?.('close',onClose);
@@ -124,18 +139,21 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
         await stillSignedIn();
         await hub.assertCurrent(sourceChecks);
         await reserveDisclosure(session,state,config.key,disclosure);
+        await releaseSlot();
+        await stillSignedIn();
         return sendReport(res,bytes);
       }
       await reserveDisclosure(session,state,config.key,disclosure);
       const {sourceChecks:_sourceChecks,excerptUse:_excerptUse,...publicResult}=result;
       if(wordEnabled())publicResult.reportReceipt=sealReport({answer:publicResult,sourceChecks,
         versions:hub.captureVersions(sourceChecks)},session,config.key);
+      await releaseSlot();
       await stillSignedIn();
       return send(res,200,publicResult);
     }finally{
       res.off?.('close',onClose);
       // The self-expiring lease remains effective if release is interrupted.
-      await release().catch(()=>{});
+      if(!slotReleased)await releaseSlot();
     }
   }
   return async function(req,res){

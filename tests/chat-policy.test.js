@@ -65,3 +65,15 @@ test('The cumulative quote allowance is bound to the current session and stores 
   for(const name of ['Can Åsa Example approve?', 'Open 06-personal/a.pdf', 'Show private:01-solutions/a.html'])
     assert.throws(()=>screenQuestion(name,'chat'),ChatPolicy);
 });
+test('A Word export can run after the question limit and uses its own request allowance',async()=>{
+  const now=Date.now();
+  const session={id:'fixture',exp:now+60000};
+  const data={'session:fixture':{until:session.exp}};
+  const state={transact:async fn=>fn(data,now)?.value};
+  const req={headers:{}};
+  for(let i=0;i<5;i++)await (await acquireSlot(req,session,state,'key',5000000))();
+  await assert.rejects(()=>acquireSlot(req,session,state,'key',5000000),ChatLimit);
+  for(let i=0;i<5;i++)await (await acquireSlot(req,session,state,'key',500000,0))();
+  await assert.rejects(()=>acquireSlot(req,session,state,'key',500000,0),ChatLimit);
+  assert.equal(data['cost:'+Math.floor(now/86400000)].count,2500000);
+});

@@ -21,7 +21,11 @@ async function acquireSlot(req,session,state,key,cap=spendCap(),reservation=RESE
     const activeKey='active:'+session.id;
     if(data[activeKey])return {write:false,value:{retryAt:data[activeKey].until}};
     const minute=Math.floor(now/MINUTE),day=Math.floor(now/DAY);
-    const checks=[
+    const checks=reservation===0?[
+      ['exportminute:'+session.id+':'+minute,5,1,(minute+1)*MINUTE],
+      ['exportday:'+session.id+':'+day,30,1,(day+1)*DAY],
+      ['exportip:'+clientKey(req,key,now)+':'+minute,15,1,(minute+1)*MINUTE]
+    ]:[
       ['rminute:'+session.id+':'+minute,5,1,(minute+1)*MINUTE],
       ['rday:'+session.id+':'+day,30,1,(day+1)*DAY],
       ['rip:'+clientKey(req,key,now)+':'+minute,15,1,(minute+1)*MINUTE],
