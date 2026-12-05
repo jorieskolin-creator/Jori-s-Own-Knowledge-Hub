@@ -39,7 +39,8 @@ test('JSON evidence package includes pointer and blocks tampered Scanner context
   foresight_context_eligible:true,foresight_signal_status:'active_context',source_url:'https://example.test'}]};
  const doc={id:'public:scanner/foresight.json',pathname:'scanner/foresight.json',title:'Automation',access:'public',scanner_kind:'foresight'};
  const pack=await assembleEvidence({query:'automation',ids:[doc.id]},[doc],async()=>file(data));
- assert.equal(releasePackage(pack).delivery_status,'RELEASED');
+ assert.equal(releasePackage(pack).delivery_status,'RELEASED_WITH_WARNINGS');
+ assert.equal(pack.source_extraction_complete,false);
  assert.equal(pack.passages[0].json_pointer,'/signals/0/description');
  pack.passages[0].scanner_context.requires_company_specific_corroboration=false;
  assert.equal(releasePackage(pack).delivery_status,'BLOCKED');
@@ -61,7 +62,7 @@ test('Scanner service reads the latest exact company record and releases only ve
   }});
  const result=await service.retrieve({kind:'company',subject:'Example',query:'review'});
  assert.deepEqual(opened,['companies/example-NEW.json']);
- assert.equal(result.delivery_status,'RELEASED');
+ assert.equal(result.delivery_status,'RELEASED_WITH_WARNINGS');
  assert.equal(result.evidence.passages[0].json_pointer,'/general_summary');
  assert.equal(result.evidence.passages[0].scanner_context.record_type,'company_analysis');
  assert.equal(result.source_policy,'scanner_processed_records');

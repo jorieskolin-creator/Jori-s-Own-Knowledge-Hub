@@ -54,7 +54,7 @@ async function scannerJsonSegments(file,kind,expectedSlug){
   json_pointer:section.pointer,scanner_context:section.context,...w
  })));
  return {segments,coverage:{document_type:'json',original_file_sha256:createHash('sha256').update(bytes).digest('hex'),
-  extraction_complete:true,indexed_sections:sections.length,indexed_segments:segments.length,
+  extraction_complete:false,indexed_sections:sections.length,indexed_segments:segments.length,
   limitations:['Only eligible Scanner fields are indexed. Scanner analysis and foresight are not independent verification.']}};
 }
 module.exports={scannerJsonSegments,scannerSlug,MAX_BYTES};
