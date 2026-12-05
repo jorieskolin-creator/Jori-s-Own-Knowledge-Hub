@@ -11,7 +11,7 @@ const fixture='05-random/golden-standard/governance.html';
 const dated='2026-11-12T09:00:00.521Z';
 const html='<h1>Governance</h1><p>Governance requires distinct compliance checks.</p>';
 test('Personal never enters either Chat inventory or an explicit source read',async()=>{
-  const current=new Map([visible,personal,fixture].map(pathname=>[pathname,{pathname,uploadedAt:dated,size:Buffer.byteLength(html)}]));
+  const current=new Map([visible,personal,fixture].map(pathname=>[pathname,{pathname,uploadedAt:new Date(dated),size:Buffer.byteLength(html)}]));
   const all=['public','private'].flatMap(access=>[...current.values()].map(blob=>
     ({...entryFromDoc(metadata(blob,access)),review_status:'Approved'})));
   let published=all;
@@ -36,8 +36,11 @@ test('Personal never enters either Chat inventory or an explicit source read',as
   const found=await h.acquire('What does the governance require?');
   assert.deepEqual(new Set(found.passages.map(p=>p.access)),new Set(['public','private']));
   assert.ok(accesses.every(([path])=>path===visible));
+  const legacyVersions=new Map(JSON.parse(JSON.stringify(h.captureVersions(found.passages))));
+  for(const version of legacyVersions.values())delete version.sourceSignature;
+  await h.assertCurrent(found.passages,legacyVersions);
   published=all.filter(d=>d.access==='public');
-  await assert.rejects(()=>h.assertCurrent(found.passages),/no longer approved/);
+  await assert.rejects(()=>h.assertCurrent(found.passages,legacyVersions),/no longer approved/);
   assert.equal(chatPath('06-personal/test.pdf'),false);
   assert.equal(chatPath('01-solutions/../06-personal/test.pdf'),false);
   assert.doesNotMatch(sourceLabel('private:'+visible,'secret'),/private|solutions/);

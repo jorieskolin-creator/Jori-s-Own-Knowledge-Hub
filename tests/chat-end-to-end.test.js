@@ -22,7 +22,7 @@ const staged=[
   {access:'private',pathname:privateId.slice(8),text:privateText},
   {access:'public',pathname:'03-general-presentations/governance.html',text:'<p>AI Governance assigns responsibility for decisions and establishes review requirements.</p>'},
   {access:'private',pathname:'06-personal/governance.html',text:'<p>PERSONALFIXTUREMARKER</p>'}
-].map(r=>({...r,size:Buffer.byteLength(r.text),uploadedAt:'2026-11-10T00:00:00Z'}));
+].map(r=>({...r,size:Buffer.byteLength(r.text),uploadedAt:new Date('2026-11-10T00:00:00Z')}));
 const approved=staged.map(row=>({...entryFromDoc(metadata(row,row.access)),review_status:'Approved',key_terms:['governance','reviewer']}));
 const published=approved.map(row=>({...row,summary:row.access==='private'?'Published protected summary.':'Published public summary.'}));
 const privateStore=process.env.PRIVATE_BLOB_STORE_ID||'store_YAAwH6FewcrImhA1';
