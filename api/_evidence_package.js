@@ -1,8 +1,9 @@
 'use strict';
 // Read-only, deterministic evidence packaging. This is retrieval, not factual verification.
 const {pdfSegments,htmlSegments,searchSegments,termsOf,MAX_DOCUMENTS}=require('./_content_search');
-const {evaluateRetrieval,sha256}=require('./_quality_gate');
+const {evaluateRetrieval,passageHash}=require('./_quality_gate');
 const {RequestInputError}=require('./_request_errors');
+const {scannerJsonSegments}=require('./_scanner_json');
 const MODES=Object.freeze({
  focused:{max_passages:6,per_source:3,max_characters:10000,context:300},
  comparative:{max_passages:10,per_source:4,max_characters:18000,context:400},
@@ -80,8 +81,8 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity}={}){
   try{
    const file=await openFile(doc);
    if(!file||!file.stream)throw Error('Blob unavailable');
-   const index=doc.mime_type==='application/pdf'?
-    await pdfSegments(file,deadline-Date.now()):await htmlSegments(file);
+   const index=doc.scanner_kind?await scannerJsonSegments(file,doc.scanner_kind,doc.scanner_slug):
+    doc.mime_type==='application/pdf'?await pdfSegments(file,deadline-Date.now()):await htmlSegments(file);
    const coverage=index.coverage;
    const matches=searchSegments(index.segments,req.query,1000);
    sources.push({id:doc.id,title:doc.title,pathname:doc.pathname,
@@ -96,8 +97,10 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity}={}){
     limitations:coverage.limitations||[]});
    for(const m of matches.matches){
     const expanded=expand(m,index.segments,config.context);
+    const segment=index.segments.find(s=>s.page===m.page&&s.section===m.section&&s.start<=m.start&&s.end>=m.end);
     candidates.push({id:doc.id,title:doc.title,pathname:doc.pathname,
      access:doc.access,source_order:i,page:m.page,section:m.section,heading:m.heading,
+     ...(segment?.json_pointer?{json_pointer:segment.json_pointer,scanner_context:segment.scanner_context}:{}),
      score:m.score,matched_terms:m.matched_terms,...expanded});
    }
   }catch(_e){
@@ -135,7 +138,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity}={}){
   passages:packaged.passages.map(({source_order,context_complete,...p},n)=>({...p,
    passage_id:'E'+String(n+1).padStart(3,'0'),context_complete,
    source_sha256:sourceHashes.get(p.id),
-   passage_sha256:sha256(p.id+'|'+(p.page??'')+'|'+(p.section??'')+'|'+p.start+'|'+p.passage)})),
+   passage_sha256:passageHash(p)})),
   matching_segments_found:candidates.length,
   passages_returned:packaged.passages.length,
   relevant_passages_omitted:omitted,

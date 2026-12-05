@@ -3,6 +3,10 @@
 const {createHash}=require('node:crypto');
 const POLICY_VERSION='retrieval-integrity-v2';
 const sha256=s=>createHash('sha256').update(s,'utf8').digest('hex');
+function passageHash(p){
+ const core=p.id+'|'+(p.page??'')+'|'+(p.section??'')+'|'+p.start+'|'+p.passage;
+ return sha256(p.json_pointer?core+'|'+p.json_pointer+'|'+JSON.stringify(p.scanner_context):core);
+}
 function citationValid(p,sources){
  const source=sources.find(s=>s.id===p.id);
  if(!source||source.pathname!==p.pathname||source.access!==p.access)return false;
@@ -10,12 +14,15 @@ function citationValid(p,sources){
     !Number.isSafeInteger(p.end)||p.start<0||p.end-p.start!==p.passage.length)return false;
  if(typeof p.source_verified!=='boolean'||p.source_verified!==true)return false;
  if(!/^[a-f0-9]{64}$/.test(source.original_file_sha256||'')||p.source_sha256!==source.original_file_sha256)return false;
- if(!p.passage_sha256||p.passage_sha256!==sha256(p.id+'|'+(p.page??'')+'|'+(p.section??'')+'|'+p.start+'|'+p.passage))return false;
+ if(!p.passage_sha256||p.passage_sha256!==passageHash(p))return false;
  if(source.document_type==='pdf')
   return Number.isInteger(p.page)&&p.page>=1&&p.page<=source.total_pages&&
     (p.section===null||p.section===undefined)&&!source.ocr_required_pages.includes(p.page);
  if(source.document_type==='html')
   return Number.isSafeInteger(p.section)&&p.section>=0&&p.page===null;
+ if(source.document_type==='json')
+  return Number.isSafeInteger(p.section)&&p.section>=1&&p.page===null&&
+   typeof p.json_pointer==='string'&&p.json_pointer.startsWith('/');
  return false;
 }
 function evaluateRetrieval(packageData){
@@ -42,7 +49,7 @@ function evaluateRetrieval(packageData){
   if(s.document_type==='pdf')return !Number.isInteger(s.total_pages)||s.total_pages<1||
    !Number.isInteger(s.examined_pages)||s.examined_pages<0||s.examined_pages>s.total_pages||
    !Array.isArray(s.ocr_required_pages)||s.ocr_required_pages.some(n=>!Number.isInteger(n)||n<1||n>s.total_pages);
-  return s.document_type!=='html'||!Number.isInteger(s.indexed_sections)||s.indexed_sections<0;
+  return !['html','json'].includes(s.document_type)||!Number.isInteger(s.indexed_sections)||s.indexed_sections<0;
  });
  if(invalidCoverage)reasons.push('INVALID_EXTRACTION_MANIFEST');
  if(sources.length!==requested.length||failures.length)reasons.push('UNEXAMINED_SOURCE');
@@ -69,4 +76,4 @@ function evaluateRetrieval(packageData){
   verified_absence:false,
   notes:'PASS means only that the selected sources were processed and returned passages passed structural integrity checks; it is not a domain assessment, legal assurance, semantic recall guarantee, or verification of absent evidence. The source SHA-256 covers original document bytes; the passage SHA-256 covers the selected locator and text.'};
 }
-module.exports={evaluateRetrieval,citationValid,sha256,POLICY_VERSION};
+module.exports={evaluateRetrieval,citationValid,sha256,passageHash,POLICY_VERSION};
