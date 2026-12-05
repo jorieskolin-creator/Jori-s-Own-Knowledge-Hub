@@ -6,6 +6,7 @@ const {readMaster,sourceSignature}=require('./_master_table');
 const {approvedIndex}=require('./_approved_sources');
 const {MAX_DOCUMENTS}=require('./_content_search');
 const {screenPassages}=require('./_chat_privacy');
+const {foresightSearch}=require('./_foresight_search');
 
 const CATEGORIES=new Set(['01-solutions','02-frameworks','03-general-presentations','04-shared-knowledge','05-random']);
 function chatPath(path){
@@ -45,7 +46,8 @@ async function unchanged(path,storeId,doc,headBlob){
     new Date(info.uploadedAt).getTime()!==new Date(doc.updated).getTime())throw Error('Chat source changed');
   return etag;
 }
-function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,readPublication=()=>readMaster({fresh:true})}={}){
+function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
+  readPublication=()=>readMaster({fresh:true}),foresight=foresightSearch}={}){
   const versions=new Map(); // Per request. Never shared between users.
   const service=createService({list,publicOnly,readMaster:readPublication,allowPath:chatPath,get:async(path,opts,doc)=>{
     const etag=await unchanged(path,opts.storeId,doc,headBlob);
@@ -56,11 +58,16 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
   }});
   async function assertCurrent(passages,sourceVersions=versions){
     if(!passages.length)return;
-    const {table}=await readPublication();
-    const index=approvedIndex(table);
     const ids=new Set(passages.map(p=>p.source));
+    const hubIds=[...ids].filter(id=>!sourceVersions.get(id)?.foresight);
+    const index=hubIds.length?approvedIndex((await readPublication()).table):null;
     await Promise.all([...ids].map(async id=>{
       const version=sourceVersions.get(id);
+      if(version?.foresight){
+        if(id!=='public:scanner/'+version.foresight.blob.pathname||
+          passages.some(p=>p.source===id&&p.hash!==version.foresight.sourceHash))throw Error('Chat Foresight source changed');
+        return foresight.assertCurrent(version.foresight);
+      }
       const record=index.get(id);
       if(!version||!record||!chatPath(record.pathname)||(publicOnly&&record.access!=='public')||record.source_signature!==sourceSignature(version.doc)||
         (record.source_hash&&passages.some(p=>p.source===id&&p.hash!==record.source_hash)))
@@ -79,6 +86,8 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
     const groups=[];
     const safeTexts=new Set();
     let limited=false,blocked=false;
+    const topic=retrievalQuery(question);
+    const foresightResult=foresight.search(topic,{withEvidence:true,signal,deadline});
 
     for(const query of queries){
       signal?.throwIfAborted();
@@ -114,6 +123,27 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
     if(blocked&&!groups.length)throw Error('Chat retrieval failed');
     limited||=[...rankings.values()].some(found=>
       found.candidates_truncated||found.candidates.some(d=>!attempted.has(d.id)));
+    const signals=await foresightResult;
+    if(signals){
+      limited||=signals.incomplete;
+      const group=[];
+      for(const {version,result} of signals.records){
+        for(const p of result.evidence.passages){
+          if(p.id!=='public:scanner/'+version.blob.pathname||p.access!=='public'||
+            p.source_sha256!==version.sourceHash||p.scanner_context?.record_type!=='foresight_context')
+            throw Error('Unexpected Chat Foresight passage scope');
+          const [safe]=screenPassages([{source:p.id,hash:p.source_sha256,access:'public',
+            origin:'scanner_foresight',page:p.page,section:p.section,start:p.start,text:p.passage}]);
+          if(!safe){limited=true;continue;}
+          const text=safe.text.toLowerCase().replace(/\s+/gu,' ');
+          if(safeTexts.has(text))continue;
+          safeTexts.add(text);
+          versions.set(p.id,{foresight:version});
+          group.push(safe);
+        }
+      }
+      groups.push(group);
+    }
     // Interleave results from different searches so both topics fit in the model evidence budget.
     const passages=[];
     for(let i=0;groups.some(group=>i<group.length);i++){
@@ -128,6 +158,7 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,re
   return {acquire,assertCurrent,captureVersions,service};
 }
 function sourceLabel(source,key){
-  return 'Hub source '+createHmac('sha256',key).update(source).digest('hex').slice(0,12);
+  const label=source.startsWith('public:scanner/foresight_kb/')?'Scanner Foresight ':'Hub source ';
+  return label+createHmac('sha256',key).update(source).digest('hex').slice(0,12);
 }
 module.exports={createChatEvidence,retrievalQuery,chatPath,sourceLabel,strongTag};

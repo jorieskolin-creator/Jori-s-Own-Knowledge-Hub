@@ -150,6 +150,31 @@ test('Scanner retrieval requires the Unified OAuth audience',async()=>{
  assert.equal(result.body.result.isError,true);
  assert.match(result.body.result.content[0].text,/Authorization required/);
 });
+test('Unified MCP topic search can return Tier 1 Foresight independently of the Hub result',async()=>{
+ const hub={delivery_status:'NO_SOURCE_CANDIDATES',evidence:null};
+ const pack={passages:[{passage:'Automation is changing delivery.'}]};
+ const calls=[];
+ const integrated=handler.createHandler({
+  service:{execute:async()=>hub},
+  foresight:{search:async(query,options)=>{
+   calls.push(query);
+   return {status:'FOUND',matches:[{theme:'Automation'}],records:options?.withEvidence?[{result:{evidence:pack}}]:[]};
+  }}
+ });
+ const args={name:'retrieve_topic_evidence',arguments:{query:'automation'}};
+ await rpc(integrated,'tools/call',args);
+ assert.deepEqual(calls,[]);
+ const login=bearer(OAuth.UNIFIED_RESOURCE);
+ const response=await rpc(integrated,'tools/call',args,login);
+ const value=response.body.result.structuredContent;
+ assert.equal(value.delivery_status,hub.delivery_status);
+ assert.equal(value.foresight.tier,1);
+ assert.equal(value.foresight.conflict_preference,'approved_knowledge_hub');
+ assert.deepEqual(value.foresight.evidence_packages,[pack]);
+ const discovery=await rpc(integrated,'tools/call',{...args,name:'discover_sources'},login);
+ assert.equal(discovery.body.result.structuredContent.foresight.evidence_packages,undefined);
+ assert.deepEqual(calls,['automation','automation']);
+});
 test('Unified endpoint reports the violated input rule before accessing storage',async()=>{
  const login=bearer(OAuth.UNIFIED_RESOURCE);
  const cases=[

@@ -10,8 +10,7 @@ function scannerSlug(value){
   .replace(/[äå]/g,'a').replace(/ö/g,'o').replace(/[^a-z0-9_]/g,'_')
   .replace(/_{2,}/g,'_').replace(/^_+|_+$/g,'');
 }
-async function scannerJsonSegments(file,kind,expectedSlug){
- if(!['company','foresight'].includes(kind))throw Error('Unsupported Scanner record');
+async function readScannerJson(file){
  if(Number.isFinite(file.size)&&file.size>MAX_BYTES)throw Error('Scanner record exceeds size limit');
  let size=0;const chunks=[];
  for await(const chunk of Readable.fromWeb(file.stream)){
@@ -23,6 +22,11 @@ async function scannerJsonSegments(file,kind,expectedSlug){
  const bytes=Buffer.concat(chunks,size);
  const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
  if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Invalid Scanner record');
+ return {data,original_file_sha256:createHash('sha256').update(bytes).digest('hex')};
+}
+async function scannerJsonSegments(file,kind,expectedSlug,signalIndexes){
+ if(!['company','foresight'].includes(kind))throw Error('Unsupported Scanner record');
+ const {data,original_file_sha256}=await readScannerJson(file);
  const sections=[];
  function add(pointer,text,context){
   if(typeof text==='string'&&text.trim())sections.push({pointer,text,context});
@@ -49,12 +53,14 @@ async function scannerJsonSegments(file,kind,expectedSlug){
    for(const field of ['title','description','semantic_snippet'])add('/signals/'+index+'/'+field,signal[field],context);
   });
  }
- const segments=sections.flatMap((section,index)=>windows(section.text).map(w=>({
-  page:null,section:index+1,heading:kind==='company'?data.companyName:data.theme,
-  json_pointer:section.pointer,scanner_context:section.context,...w
+ const selected=sections.map((section,index)=>({...section,number:index+1}))
+  .filter(section=>!signalIndexes||signalIndexes.includes(Number(section.pointer.split('/')[2])));
+ const heading=kind==='company'?data.companyName:data.theme;
+ const segments=selected.flatMap(section=>windows(section.text).map(w=>({
+  page:null,section:section.number,heading,json_pointer:section.pointer,scanner_context:section.context,...w
  })));
- return {segments,coverage:{document_type:'json',original_file_sha256:createHash('sha256').update(bytes).digest('hex'),
-  extraction_complete:false,indexed_sections:sections.length,indexed_segments:segments.length,
+ return {segments,coverage:{document_type:'json',original_file_sha256,
+  extraction_complete:false,indexed_sections:selected.length,indexed_segments:segments.length,
   limitations:['Only eligible Scanner fields are indexed. Scanner analysis and foresight are not independent verification.']}};
 }
-module.exports={scannerJsonSegments,scannerSlug,MAX_BYTES};
+module.exports={scannerJsonSegments,readScannerJson,scannerSlug,MAX_BYTES};

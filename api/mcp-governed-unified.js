@@ -3,10 +3,11 @@
 const OAuth=require('./_oauth');
 const {createService}=require('./_governed_unified');
 const governed=require('./_governed_evidence');
-const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_DOCUMENTS}=require('./_content_search');
-const {MODES}=require('./_evidence_package');
+const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_DOCUMENTS,termsOf}=require('./_content_search');
+const {MODES,validateMode}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {createScannerService}=require('./_scanner_service');
+const {foresightSearch,PRECEDENCE}=require('./_foresight_search');
 const VERSION='2025-03-26';
 const READ_ONLY={readOnlyHint:true};
 const SECURITY=[{type:'oauth2',scopes:['documents:read']}];
@@ -26,11 +27,11 @@ const TOOLS=[
   {query:{type:'string',minLength:1,maxLength:MAX_QUERY_LENGTH},limit:{type:'integer',minimum:1,maximum:50}},['query']),
  tool('get_document_metadata','Retrieve metadata for an Approved Public or Private source ID only; never returns its document body.',
   {id:ID},['id']),
- tool('discover_sources','Rank Approved Public and Private documents in the last published Master Table. '+QUERY_GUIDANCE,
+ tool('discover_sources','Rank Approved Hub documents and report matching Scanner Foresight signals separately. '+QUERY_GUIDANCE,
   {query:QUERY,limit:{type:'integer',minimum:1,maximum:30}},['query']),
  tool('retrieve_evidence','Acquire bounded Evidence Packages from 1–4 Approved Public/Private IDs. '+QUERY_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
- tool('retrieve_topic_evidence','Discover Approved sources across both scopes and acquire one governed package from up to four top-ranked candidates. '+QUERY_GUIDANCE,
+ tool('retrieve_topic_evidence','Acquire governed evidence from Approved Hub sources and matching Scanner Foresight signals. Use foresight.evidence_packages for relevant Tier 1 trend evidence and follow the reported source precedence. '+QUERY_GUIDANCE,
   {query:QUERY,mode:MODE},['query']),
  tool('verify_coverage','Recheck deterministic integrity for 1–4 Approved Public/Private sources and return coverage diagnostics. '+QUERY_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
@@ -45,9 +46,7 @@ function send(res,status,value){
 function rpc(id,value){return {jsonrpc:'2.0',id,...value};}
 function result(value){return {isError:false,structuredContent:value,content:[{type:'text',text:JSON.stringify(value)}]};}
 function fail(message){return {isError:true,content:[{type:'text',text:message}]};}
-const service=createService();
-const scanner=createScannerService();
-module.exports=async function(req,res){
+async function handleUnified(req,res,{service,scanner,foresight}){
  res.setHeader('Cache-Control','no-store');
  if(req.method==='OPTIONS'){res.statusCode=204;return res.end();}
  if(req.method!=='POST')return send(res,405,{error:'MCP requests must use POST'});
@@ -78,7 +77,26 @@ module.exports=async function(req,res){
   const args=data.params.arguments??{};
   if(typeof args!=='object'||Array.isArray(args))
    throw new RequestInputError('ARGUMENTS_TYPE','Tool arguments must be a JSON object.');
-  const value=name==='retrieve_scanner_evidence'?await scanner.retrieve(args):await service.execute(name,args);
+  let value;
+  if(name==='retrieve_scanner_evidence')value=await scanner.retrieve(args);
+  else if(name==='retrieve_topic_evidence'||name==='discover_sources'){
+   termsOf(args.query);
+   const withEvidence=name==='retrieve_topic_evidence';
+   let hub,signals;
+   if(withEvidence){
+    validateMode(args.mode);
+    [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true})]);
+   }else{
+    hub=await service.execute(name,args);
+    signals=await foresight.search(args.query);
+   }
+   value=hub;
+   if(signals){
+    const {status,matches,records}=signals;
+    value={...hub,foresight:{status,tier:1,matches,conflict_preference:'approved_knowledge_hub',precedence:PRECEDENCE,
+     ...(withEvidence?{evidence_packages:hub.delivery_status==='BLOCKED'?[]:records.map(record=>record.result.evidence)}:{})}};
+   }
+  }else value=await service.execute(name,args);
   return send(res,200,rpc(id,{result:result(value)}));
  }catch(e){
   if(e instanceof RequestInputError){
@@ -91,5 +109,10 @@ module.exports=async function(req,res){
    'Invalid or unauthorized request to governed evidence service':'Governed evidence acquisition unavailable or incomplete';
   return send(res,200,rpc(id,{result:fail(message)}));
  }
-};
+}
+function createHandler({service=createService(),scanner=createScannerService(),foresight=foresightSearch}={}){
+ return (req,res)=>handleUnified(req,res,{service,scanner,foresight});
+}
+module.exports=createHandler();
+module.exports.createHandler=createHandler;
 module.exports.TOOLS=TOOLS;
