@@ -5,11 +5,16 @@ const {Readable}=require('node:stream');
 const {libraryRole,send}=require('./_auth');
 
 const bases={
- 'landing-zone':{name:'Landing Zone',key:'LZ_KB_STORE_ID',access:'private'},
- 'ai-governance':{name:'AI Governance',key:'SAE_KB_STORE_ID',access:'private'},
- 'ai-assessment':{name:'AI Assessment',key:'AI_ASSESSMENT_KB_STORE_ID',access:'public'},
- 'finops':{name:'FinOps',key:'FINOPS_ENGINE_KB_STORE_ID',access:'private'},
- 'adaptability':{name:'Adaptability',key:'ADAPTABILITY_KB_STORE_ID',access:'public'},
+ 'landing-zone':{name:'Landing Zone',key:'LZ_KB_STORE_ID',access:'private',
+  description:'Assessment criteria, capabilities and guidance for cloud landing zones.'},
+ 'ai-governance':{name:'AI Governance',key:'SAE_KB_STORE_ID',access:'private',
+  description:'Knowledge for assessing AI governance and assuring solution design and implementation.'},
+ 'ai-assessment':{name:'AI Assessment',key:'AI_ASSESSMENT_KB_STORE_ID',access:'public',
+  description:'Knowledge for assessing organizational readiness for AI transformation.'},
+ 'finops':{name:'FinOps',key:'FINOPS_ENGINE_KB_STORE_ID',access:'private',
+  description:'Assessment criteria, capabilities and guidance for FinOps practices and maturity.'},
+ 'adaptability':{name:'Adaptability',key:'ADAPTABILITY_KB_STORE_ID',access:'public',
+  description:'Knowledge for understanding organizational adaptability and responses to change.'},
  'scanner':{name:'The Scanner',key:'SCANNER_KB_STORE_ID',access:'public',
   description:'Company analysis, market intelligence and foresight information produced by The Scanner.'}
 };
