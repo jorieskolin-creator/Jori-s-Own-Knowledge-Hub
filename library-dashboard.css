@@ -1,6 +1,6 @@
 /* Responsive overview above the existing document workspace. */
 :root{--ink:#152b3f;--muted:#526478;--green:#06694f;--line:#dce7e6;--shadow:0 2px 6px #18342a07}
-.shell{grid-template-columns:192px 228px minmax(0,1fr)}
+.shell{grid-template-columns:192px clamp(260px,21vw,320px) minmax(0,1fr)}
 .library-navigation{padding:27px 14px}
 .library-navigation .nav{margin:26px 0}
 .library-navigation .nav button{font-size:13px;padding:8px 10px}
@@ -64,6 +64,8 @@
  .library-navigation{padding:14px 14px 0}
  .library-navigation .nav{margin:9px 0 0;padding-bottom:7px}
  .guide-rail{padding:12px 12px 0}
+ .guide dl{display:block}
+ .guide dt{margin:11px 0 2px}
  .body{padding:14px 12px 29px}
  .stats{gap:6px}
  .stats .stat{padding:9px 7px}

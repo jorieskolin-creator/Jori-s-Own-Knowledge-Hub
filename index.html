@@ -21,14 +21,13 @@
 <aside class="guide-rail" aria-label="Knowledge Hub guide">
     <details class="guide" id="guide" open>
       <summary>About Knowledge Hub</summary>
-      <p class="intro">Find documents and use source-backed evidence in research and assessments.</p>
+      <p class="intro">Use approved findings without sharing the original file. For example, a team can flag an alert with no assigned owner while keeping the incident report private.</p>
       <dl>
-        <dt>Chat</dt><dd>Ask questions in Knowledge Hub Chat and turn findings into a Word report.</dd>
-        <dt>MCP and API</dt><dd>Authorized tools can request governed evidence through unified MCP. API access is a possible integration.</dd>
-        <dt>Documentation formats</dt><dd>The format policy covers PDF, HTML, Word (.docx), PowerPoint (.pptx), Markdown (.md) and JSON.</dd>
-        <dt>Retrieval and evidence</dt><dd>Search normalizes and validates queries. The published Master Table guides approved Tier 1 discovery. Only authorized source IDs reach on-demand HTML/PDF extraction. Citations link to sources. The evidence acquisition pipeline parses documents locally on the Knowledge Hub server. It releases only permitted evidence text to GenAI and keeps the original files within Knowledge Hub.</dd>
-        <dt>Safety and privacy</dt><dd>The governed design scopes discovery by Public/Private access and purpose, screens outgoing metadata, and withholds sensitive, disallowed or historical records. Chat applies identity screening and moderation. Recovered evidence is rechecked before recipient-specific release.</dd>
-        <dt>Access and tiers</dt><dd>Tier 1 is the main library. Guests can open Public library files and supporting Tier 2 Knowledge Bases. Private library files require Admin access.</dd>
+        <dt>Who can use the information?</dt><dd>For each task, your organization decides which sources may be processed, which findings stay internal and who may receive them. Even citations or combined facts can identify an incident.</dd>
+        <dt>How evidence reaches GenAI</dt><dd>The Master Table controls source approval for future searches. The Hub parses HTML and PDF locally. Chat screens selected evidence before sending it to GenAI. Original files stay in the Hub.</dd>
+        <dt>Reuse and verification</dt><dd>Export Chat answers to Word. Applications can request Evidence Packages through MCP without storage access. Reviewers can trace passages to specific source versions and locations.</dd>
+        <dt>Possible extensions</dt><dd>Vector search could match similar ideas across different wording. AI-assisted semantic search could target gaps or conflicting evidence. Both would follow the same release rules. Direct GenAI access to whole documents or visuals would require approval for the task and model environment.</dd>
+        <dt>Formats and access</dt><dd>The format policy covers PDF, HTML, Word, PowerPoint, Markdown and JSON. Guests can open Public library documents and supporting Knowledge Bases. Private originals require Admin access.</dd>
       </dl>
       <a id="description-link" href="/api/view?reference=architecture" target="_blank" rel="noopener noreferrer">Detailed Description of Knowledge Hub</a>
     </details>
