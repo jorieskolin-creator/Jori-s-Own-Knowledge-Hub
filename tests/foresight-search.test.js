@@ -52,6 +52,7 @@ test('Shared Foresight index finds a signal by ordinary topic and reopens origin
  assert.equal((await fixture.search.search('Business process augmentation')).status,'FOUND');
  const retrieved=await fixture.search.search('workflow redesign',{withEvidence:true});
  const record=retrieved.records[0];
+ assert.equal(record.signalTitles.get(0),'Workflow redesign follows pilots');
  assert.match(record.result.evidence.passages[0].json_pointer,/^\/signals\/0\//);
  assert.equal(record.result.evidence.source_coverage[0].original_file_sha256,record.version.sourceHash);
  assert.equal(record.result.evidence.source_coverage[0].pathname,'scanner/'+current);

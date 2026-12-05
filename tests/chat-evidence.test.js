@@ -11,7 +11,7 @@ const fixture='05-random/golden-standard/governance.html';
 const dated='2026-11-12T09:00:00.521Z';
 const html='<h1>Governance</h1><p>Governance requires distinct compliance checks.</p>';
 test('Personal never enters either Chat inventory or an explicit source read',async()=>{
-  const current=new Map([visible,personal,fixture].map(pathname=>[pathname,{pathname,uploadedAt:dated,size:Buffer.byteLength(html)}]));
+  const current=new Map([visible,personal,fixture].map(pathname=>[pathname,{pathname,uploadedAt:new Date(dated),size:Buffer.byteLength(html)}]));
   const all=['public','private'].flatMap(access=>[...current.values()].map(blob=>
     ({...entryFromDoc(metadata(blob,access)),review_status:'Approved'})));
   let published=all;
@@ -36,8 +36,11 @@ test('Personal never enters either Chat inventory or an explicit source read',as
   const found=await h.acquire('What does the governance require?');
   assert.deepEqual(new Set(found.passages.map(p=>p.access)),new Set(['public','private']));
   assert.ok(accesses.every(([path])=>path===visible));
+  const legacyVersions=new Map(JSON.parse(JSON.stringify(h.captureVersions(found.passages))));
+  for(const version of legacyVersions.values())delete version.sourceSignature;
+  await h.assertCurrent(found.passages,legacyVersions);
   published=all.filter(d=>d.access==='public');
-  await assert.rejects(()=>h.assertCurrent(found.passages),/no longer approved/);
+  await assert.rejects(()=>h.assertCurrent(found.passages,legacyVersions),/no longer approved/);
   assert.equal(chatPath('06-personal/test.pdf'),false);
   assert.equal(chatPath('01-solutions/../06-personal/test.pdf'),false);
   assert.doesNotMatch(sourceLabel('private:'+visible,'secret'),/private|solutions/);
@@ -123,9 +126,9 @@ test('Chat admits screened Foresight without a Master Table entry and rechecks t
     list:async()=>({blobs:[]}),
     readPublication:async()=>({table:{records:[],published_records:[],publication:{status:'Approved'}}}),
     foresight:{
-      search:async()=>({records:[{version,result:{evidence:{passages:[
-        {id:prefix,access:'public',source_sha256:version.sourceHash,section:1,start:0,
-         scanner_context:{record_type:'foresight_context'},passage:'Automation is changing delivery.'},
+      search:async()=>({records:[{version,signalTitles:new Map([[4,'Delivery is changing']]),result:{evidence:{passages:[
+        {id:prefix,access:'public',source_sha256:version.sourceHash,section:1,start:0,json_pointer:'/signals/4/description',
+         scanner_context:{record_type:'foresight_context',theme:'Automation'},passage:'Automation is changing delivery.'},
         {id:prefix,access:'public',source_sha256:version.sourceHash,section:2,start:0,
          scanner_context:{record_type:'foresight_context'},passage:'Contact Jane Example at jane@example.com.'}
       ]}}}],incomplete:false}),
@@ -135,8 +138,15 @@ test('Chat admits screened Foresight without a Master Table entry and rechecks t
   const evidence=await chat.acquire('What is changing with automation?');
   assert.equal(evidence.passages.length,1);
   assert.equal(evidence.passages[0].origin,'scanner_foresight');
+  assert.deepEqual(evidence.passages[0].signal,{theme:'Automation',number:5,title:'Delivery is changing'});
   assert.equal(evidence.limited,true);
   const receiptVersions=new Map(JSON.parse(JSON.stringify(chat.captureVersions(evidence.passages))));
+  const {citeSources}=require('../api/_chat_citations');
+  const [source]=citeSources([{ref:evidence.passages[0].ref}],
+    [{ref:evidence.passages[0].ref,id:prefix,signal:evidence.passages[0].signal}],receiptVersions,null,'guest');
+  assert.equal(source.signalNumber,5);
+  assert.equal(source.signalTitle,'Delivery is changing');
+  assert.match(source.href,/^\/knowledge-base-view.html\?base=scanner&pathname=.+&signal=5$/);
   await assert.rejects(()=>chat.assertCurrent(evidence.passages,receiptVersions),/Scanner source changed/);
   assert.deepEqual(checked,[version,version]);
 });

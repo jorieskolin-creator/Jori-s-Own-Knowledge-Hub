@@ -16,6 +16,7 @@
 <script>
 const params=new URLSearchParams(location.search);
 const base=params.get('base'),pathname=params.get('pathname');
+const signalNumber=base==='scanner'&&/^[1-9]\d{0,7}$/.test(params.get('signal')||'')?Number(params.get('signal')):null;
 const back=document.getElementById('back'),main=document.getElementById('content');
 if(base)back.href='/?kb='+encodeURIComponent(base);
 function element(tag,text,className){
@@ -24,7 +25,7 @@ function element(tag,text,className){
  if(className)node.className=className;
  return node;
 }
-function field(label,value){
+function field(label,value,path=[]){
  if(value===null||typeof value!=='object'){
   const row=element('div',undefined,'field');
   row.append(element('strong',label),element('span',typeof value==='string'?value||'""':String(value),'value'));
@@ -34,22 +35,28 @@ function field(label,value){
  const size=Array.isArray(value)?value.length:Object.keys(value).length;
  section.append(element('summary',label+' ('+size+')'));
  if(!size)return section;
+ const entries=Object.entries(value);
+ const target=path.length?entries.findIndex(([key])=>key===path[0]):-1;
  function expand(){
   if(!section.open)return;
   section.removeEventListener('toggle',expand);
-  const entries=Object.entries(value);
   const more=element('button','Show more');
   let offset=0;
   function insert(){
    for(const [key,item] of entries.slice(offset,offset+100)){
-    section.insertBefore(field(Array.isArray(value)?'Item '+(Number(key)+1):key,item),more);
+    const selected=key===path[0];
+    const node=field(Array.isArray(value)?'Item '+(Number(key)+1):key,item,selected?path.slice(1):[]);
+    if(selected&&path.length===1){node.id='cited-signal';node.open=true;node.tabIndex=-1;}
+    section.insertBefore(node,more);
    }
    offset+=100;
    if(offset>=size)more.remove();
   }
   more.type='button';more.onclick=insert;section.append(more);insert();
+  while(target>=offset)insert();
  }
- section.addEventListener('toggle',expand);
+ if(target>=0){section.open=true;expand();}
+ else section.addEventListener('toggle',expand);
  return section;
 }
 async function openDocument(){
@@ -70,9 +77,12 @@ async function openDocument(){
   let data;
   try{data=await response.json()}catch{throw Error('This file could not be read as JSON.');}
   const record=element('section',undefined,'record');
-  const body=field('Document',data);
+  const path=signalNumber&&Array.isArray(data?.signals)&&signalNumber<=data.signals.length?['signals',String(signalNumber-1)]:[];
+  const body=field('Document',data,path);
   record.append(body);main.replaceChildren(record);
   if(body.tagName==='DETAILS')body.open=true;
+  const cited=document.getElementById('cited-signal');
+  if(cited){cited.focus({preventScroll:true});cited.scrollIntoView({block:'start'});}
  }
  document.getElementById('title').textContent=pathname.split('/').pop();
 }

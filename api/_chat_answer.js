@@ -171,12 +171,15 @@ async function makeAnswer({question,evidence,hub,attachments=[],models,key,befor
     if(!claims.length||!await verify(used))return {...unknown(),limited:true};
   }
   await beforeEgress();
-  await hub.assertCurrent(used.filter(p=>p.access!=='attachment'));
+  const sourceRecords=await hub.assertCurrent(used.filter(p=>p.access!=='attachment'));
   const citations=used.map(p=>({ref:p.ref,label:p.access==='attachment'?p.source:sourceLabel(p.source,key),
     page:Number.isSafeInteger(p.page)?p.page:null,section:Number.isSafeInteger(p.section)?p.section:null}));
   const excerptUse=excerptUsage(claims,used);
   if(excerptUse.reduce((count,[,usedWords])=>count+usedWords,0)>12)throw new ChatPolicy('verbatim_budget');
-  return {status:'answer',claims,citations,partial:raw.status==='partial',excerptUse,sourceChecks:used.filter(p=>p.access!=='attachment').map(({source,hash})=>({source,hash})),
+  const citedSources=used.filter(p=>p.access!=='attachment');
+  return {status:'answer',claims,citations,partial:raw.status==='partial',excerptUse,sourceRecords,
+    sourceChecks:citedSources.map(({source,hash})=>({source,hash})),
+    citationSources:citedSources.map(({ref,source,signal})=>({ref,id:source,...(signal?{signal}:{})})),
     limited:limited||selected.passages.length<supplied.length};
 }
 module.exports={makeAnswer,checkedClaims,UNKNOWN};

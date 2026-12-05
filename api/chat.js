@@ -1,5 +1,5 @@
 'use strict';
-const {send}=require('./_auth');
+const {send,libraryRole}=require('./_auth');
 const auth=require('./_chat_auth');
 const {createState}=require('./_chat_state');
 const {acquireSlot,reserveDisclosure,ChatLimit}=require('./_chat_limits');
@@ -10,6 +10,7 @@ const {makeAnswer}=require('./_chat_answer');
 const {readUpload,attachmentEvidence,ChatPdfError}=require('./_chat_pdf');
 const {createReport,MIME}=require('./_chat_report');
 const {openReport,sealReport}=require('./_chat_report_receipt');
+const {citeSources}=require('./_chat_citations');
 
 function chatShell(res,publicOnly){
   res.setHeader('Cache-Control','private, no-store, max-age=0');
@@ -70,22 +71,38 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
     if(!report)return send(res,400,{error:'This answer is unavailable for export'});
     const release=await acquireSlot(req,session,state,config.key,undefined,0);
     if(!release)return send(res,401,{error:'Sign in to use Chat'});
+    let bytes;
+    let stage='source recheck';
     try{
       const hub=evidenceFor({publicOnly:publicOnly()});
       const versions=new Map(report.versions);
       const checkSources=()=>hub.assertCurrent(report.sourceChecks,versions);
+      const records=await checkSources();
+      stage='render';
+      const citations=citeSources(report.answer.citations,report.citationSources||[],versions,records,libraryRole(req),{word:true});
+      bytes=await reportFor({...report.answer,citations});
+      stage='source recheck';
       await checkSources();
-      const bytes=await reportFor(report.answer);
-      await checkSources();
-      if(!(await active()))return send(res,401,{error:'Sign in to use Chat'});
-      return sendReport(res,bytes);
+    }catch(error){
+      if(error instanceof ChatPolicy)throw error;
+      console.warn('Chat Word export failed during '+stage);
+      const message=stage==='render'?'The Word file could not be prepared. Try downloading again.'
+        :'Could not recheck the evidence for this answer. Try again or ask the question again.';
+      return send(res,503,{error:message});
     }finally{await release().catch(()=>{});}
+    if(!(await active()))return send(res,401,{error:'Sign in to use Chat'});
+    return sendReport(res,bytes);
   }
   async function answer(req,res,config){
     const session=await auth.activeSession(req,state,config.key);
     if(!session)return send(res,401,{error:'Sign in to use Chat'});
     const release=await acquireSlot(req,session,state,config.key);
     if(!release)return send(res,401,{error:'Sign in to use Chat'});
+    let slotReleased=false;
+    const releaseSlot=async()=>{
+      await release().catch(()=>{});
+      slotReleased=true;
+    };
     const closed=new AbortController();
     const onClose=()=>closed.abort();
     res.once?.('close',onClose);
@@ -117,25 +134,29 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
         hub,attachments:attachments.passages,models,
         key:config.key,beforeEgress:stillSignedIn});
       await stillSignedIn();
-      const sourceChecks=result.sourceChecks||[];
-      const disclosure=result.excerptUse||[];
+      const {sourceChecks=[],excerptUse=[],citationSources=[],sourceRecords,...baseAnswer}=result;
+      const versions=hub.captureVersions(sourceChecks);
       if(format==='word'){
-        const bytes=await reportFor(result);
+        const citations=citeSources(baseAnswer.citations,citationSources,new Map(versions),sourceRecords,libraryRole(req),{word:true});
+        const bytes=await reportFor({...baseAnswer,citations});
         await stillSignedIn();
         await hub.assertCurrent(sourceChecks);
-        await reserveDisclosure(session,state,config.key,disclosure);
+        await reserveDisclosure(session,state,config.key,excerptUse);
+        await releaseSlot();
+        await stillSignedIn();
         return sendReport(res,bytes);
       }
-      await reserveDisclosure(session,state,config.key,disclosure);
-      const {sourceChecks:_sourceChecks,excerptUse:_excerptUse,...publicResult}=result;
-      if(wordEnabled())publicResult.reportReceipt=sealReport({answer:publicResult,sourceChecks,
-        versions:hub.captureVersions(sourceChecks)},session,config.key);
+      await reserveDisclosure(session,state,config.key,excerptUse);
+      const citations=citeSources(baseAnswer.citations,citationSources,new Map(versions),sourceRecords,libraryRole(req));
+      const publicResult={...baseAnswer,citations};
+      if(wordEnabled())publicResult.reportReceipt=sealReport({answer:baseAnswer,sourceChecks,versions,citationSources},session,config.key);
+      await releaseSlot();
       await stillSignedIn();
       return send(res,200,publicResult);
     }finally{
       res.off?.('close',onClose);
       // The self-expiring lease remains effective if release is interrupted.
-      await release().catch(()=>{});
+      if(!slotReleased)await releaseSlot();
     }
   }
   return async function(req,res){

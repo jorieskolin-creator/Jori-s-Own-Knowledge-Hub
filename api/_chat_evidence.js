@@ -46,6 +46,15 @@ async function unchanged(path,storeId,doc,headBlob){
     new Date(info.uploadedAt).getTime()!==new Date(doc.updated).getTime())throw Error('Chat source changed');
   return etag;
 }
+function matchesSourceSignature(record,version){
+  if(version.sourceSignature)return record.source_signature===version.sourceSignature;
+  const {doc}=version;
+  if(record.source_signature===sourceSignature(doc))return true;
+  // Older export receipts serialized Blob's Date as an ISO string without saving the signature.
+  const updated=new Date(doc.updated);
+  return Number.isFinite(updated.getTime())&&updated.toISOString()===doc.updated&&
+    record.source_signature===sourceSignature({...doc,updated});
+}
 function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
   readPublication=()=>readMaster({fresh:true}),foresight=foresightSearch}={}){
   const versions=new Map(); // Per request. Never shared between users.
@@ -53,7 +62,7 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
     const etag=await unchanged(path,opts.storeId,doc,headBlob);
     const file=await readBlob(path,{...opts,useCache:false,headers:{'accept-encoding':'identity'}});
     if(file?.statusCode!==200||strongTag(file.blob?.etag)!==etag)throw Error('Chat source changed');
-    versions.set(doc.id,{doc,storeId:opts.storeId,etag});
+    versions.set(doc.id,{doc,storeId:opts.storeId,etag,sourceSignature:sourceSignature(doc)});
     return {stream:file.stream,size:doc.size};
   }});
   async function assertCurrent(passages,sourceVersions=versions){
@@ -69,12 +78,13 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
         return foresight.assertCurrent(version.foresight);
       }
       const record=index.get(id);
-      if(!version||!record||!chatPath(record.pathname)||(publicOnly&&record.access!=='public')||record.source_signature!==sourceSignature(version.doc)||
+      if(!version||!record||!chatPath(record.pathname)||(publicOnly&&record.access!=='public')||!matchesSourceSignature(record,version)||
         (record.source_hash&&passages.some(p=>p.source===id&&p.hash!==record.source_hash)))
         throw Error('Chat source no longer approved');
       if(await unchanged(version.doc.pathname,version.storeId,version.doc,headBlob)!==version.etag)
         throw Error('Chat source changed');
     }));
+    return index;
   }
   async function acquire(question,{signal}={}){
     const queries=searchPlan(question);
@@ -127,7 +137,7 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
     if(signals){
       limited||=signals.incomplete;
       const group=[];
-      for(const {version,result} of signals.records){
+      for(const {version,result,signalTitles} of signals.records){
         for(const p of result.evidence.passages){
           if(p.id!=='public:scanner/'+version.blob.pathname||p.access!=='public'||
             p.source_sha256!==version.sourceHash||p.scanner_context?.record_type!=='foresight_context')
@@ -139,7 +149,9 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
           if(safeTexts.has(text))continue;
           safeTexts.add(text);
           versions.set(p.id,{foresight:version});
-          group.push(safe);
+          const signalIndex=/^\/signals\/(\d+)\/(?:title|description|semantic_snippet)$/.exec(p.json_pointer)?.[1];
+          group.push({...safe,signal:{theme:p.scanner_context.theme,
+            ...(signalIndex!==undefined?{number:Number(signalIndex)+1,title:signalTitles?.get(Number(signalIndex))}:{})}});
         }
       }
       groups.push(group);
