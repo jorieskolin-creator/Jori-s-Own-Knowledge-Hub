@@ -1,5 +1,5 @@
 'use strict';
-const {send}=require('./_auth');
+const {send,libraryRole}=require('./_auth');
 const auth=require('./_chat_auth');
 const {createState}=require('./_chat_state');
 const {acquireSlot,reserveDisclosure,ChatLimit}=require('./_chat_limits');
@@ -10,6 +10,7 @@ const {makeAnswer}=require('./_chat_answer');
 const {readUpload,attachmentEvidence,ChatPdfError}=require('./_chat_pdf');
 const {createReport,MIME}=require('./_chat_report');
 const {openReport,sealReport}=require('./_chat_report_receipt');
+const {citeSources}=require('./_chat_citations');
 
 function chatShell(res,publicOnly){
   res.setHeader('Cache-Control','private, no-store, max-age=0');
@@ -76,9 +77,10 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
       const hub=evidenceFor({publicOnly:publicOnly()});
       const versions=new Map(report.versions);
       const checkSources=()=>hub.assertCurrent(report.sourceChecks,versions);
-      await checkSources();
+      const records=await checkSources();
       stage='render';
-      bytes=await reportFor(report.answer);
+      const citations=citeSources(report.answer.citations,report.citationSources||[],versions,records,libraryRole(req),{word:true});
+      bytes=await reportFor({...report.answer,citations});
       stage='source recheck';
       await checkSources();
     }catch(error){
@@ -132,21 +134,22 @@ function createHandler({state=createState(),guest=()=>Boolean(process.env.GUEST_
         hub,attachments:attachments.passages,models,
         key:config.key,beforeEgress:stillSignedIn});
       await stillSignedIn();
-      const sourceChecks=result.sourceChecks||[];
-      const disclosure=result.excerptUse||[];
+      const {sourceChecks=[],excerptUse=[],citationSources=[],sourceRecords,...baseAnswer}=result;
+      const versions=hub.captureVersions(sourceChecks);
       if(format==='word'){
-        const bytes=await reportFor(result);
+        const citations=citeSources(baseAnswer.citations,citationSources,new Map(versions),sourceRecords,libraryRole(req),{word:true});
+        const bytes=await reportFor({...baseAnswer,citations});
         await stillSignedIn();
         await hub.assertCurrent(sourceChecks);
-        await reserveDisclosure(session,state,config.key,disclosure);
+        await reserveDisclosure(session,state,config.key,excerptUse);
         await releaseSlot();
         await stillSignedIn();
         return sendReport(res,bytes);
       }
-      await reserveDisclosure(session,state,config.key,disclosure);
-      const {sourceChecks:_sourceChecks,excerptUse:_excerptUse,...publicResult}=result;
-      if(wordEnabled())publicResult.reportReceipt=sealReport({answer:publicResult,sourceChecks,
-        versions:hub.captureVersions(sourceChecks)},session,config.key);
+      await reserveDisclosure(session,state,config.key,excerptUse);
+      const citations=citeSources(baseAnswer.citations,citationSources,new Map(versions),sourceRecords,libraryRole(req));
+      const publicResult={...baseAnswer,citations};
+      if(wordEnabled())publicResult.reportReceipt=sealReport({answer:baseAnswer,sourceChecks,versions,citationSources},session,config.key);
       await releaseSlot();
       await stillSignedIn();
       return send(res,200,publicResult);

@@ -106,19 +106,52 @@ async function exportAnswer(receipt,button,status,link){
     if(!request.signal.aborted)status.textContent=error.message;
   }finally{if(pending===request)pending=null;button.disabled=false;}
 }
+function openSource(parent,href,text){
+  const link=insert(parent,'a',text);
+  link.href=href;
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+}
+function showCitations(article,citations){
+  const details=insert(article,'details','');
+  insert(details,'summary','Evidence');
+  const groups=new Map();
+  for(const source of citations){
+    if(!groups.has(source.label))groups.set(source.label,[]);
+    groups.get(source.label).push(source);
+  }
+  for(const sources of groups.values()){
+    const [document]=sources;
+    const group=insert(details,'section','');
+    group.className='chat-citation';
+    const heading=insert(group,'h3',document.title||document.label);
+    if(document.href&&!document.signalNumber){
+      openSource(heading,document.href,'Open document');
+    }
+    const list=insert(group,'ul','');
+    for(const source of sources){
+      const locator=source.page!==null?' · page '+source.page:source.section!==null?' · section '+source.section:'';
+      const item=insert(list,'li',source.ref+locator);
+      if(source.href&&source.signalNumber){
+        const name='Signal '+source.signalNumber+(source.signalTitle?' · '+source.signalTitle:'');
+        item.append(' · ');
+        openSource(item,source.href,name);
+      }
+    }
+    if(document.summary){
+      const summary=insert(group,'details','');
+      insert(summary,'summary','Master Table Summary');
+      insert(summary,'p',document.summary);
+    }
+  }
+}
 function showAnswer(asked,result){
   const article=document.createElement('article');
   insert(article,'h2',asked);
   if(result.status==='answer'){
     for(const claim of result.claims)insert(article,'p',claim.text+' ['+claim.refs.join(', ')+']');
     if(result.partial)insert(article,'p','Unknown from available evidence.');
-    const details=insert(article,'details','');
-    insert(details,'summary','Evidence');
-    const list=insert(details,'ul','');
-    for(const source of result.citations){
-      const locator=source.page!==null?' · page '+source.page:source.section!==null?' · section '+source.section:'';
-      insert(list,'li',source.ref+' · '+source.label+locator);
-    }
+    showCitations(article,result.citations);
   }else insert(article,'p',result.answer);
   if(result.limited)insert(article,'p','The evidence search or available passages were limited.').className='hint';
   if(result.reportReceipt){

@@ -75,6 +75,7 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
       if(await unchanged(version.doc.pathname,version.storeId,version.doc,headBlob)!==version.etag)
         throw Error('Chat source changed');
     }));
+    return index;
   }
   async function acquire(question,{signal}={}){
     const queries=searchPlan(question);
@@ -127,7 +128,7 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
     if(signals){
       limited||=signals.incomplete;
       const group=[];
-      for(const {version,result} of signals.records){
+      for(const {version,result,signalTitles} of signals.records){
         for(const p of result.evidence.passages){
           if(p.id!=='public:scanner/'+version.blob.pathname||p.access!=='public'||
             p.source_sha256!==version.sourceHash||p.scanner_context?.record_type!=='foresight_context')
@@ -139,7 +140,9 @@ function createChatEvidence({publicOnly=false,list,readBlob=get,headBlob=head,
           if(safeTexts.has(text))continue;
           safeTexts.add(text);
           versions.set(p.id,{foresight:version});
-          group.push(safe);
+          const signalIndex=/^\/signals\/(\d+)\/(?:title|description|semantic_snippet)$/.exec(p.json_pointer)?.[1];
+          group.push({...safe,signal:{theme:p.scanner_context.theme,
+            ...(signalIndex!==undefined?{number:Number(signalIndex)+1,title:signalTitles?.get(Number(signalIndex))}:{})}});
         }
       }
       groups.push(group);

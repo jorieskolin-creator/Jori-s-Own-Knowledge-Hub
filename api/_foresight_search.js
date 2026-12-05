@@ -25,9 +25,10 @@ function indexSignals(segments){
   const index=Number(rawIndex);
   let signal=signals.get(index);
   if(!signal){
-   signal={index,titleTerms:new Set(),terms:new Set(),context:segment.scanner_context};
+   signal={index,title:'',titleTerms:new Set(),terms:new Set(),context:segment.scanner_context};
    signals.set(index,signal);
   }
+  if(field==='title'&&segment.start===0)signal.title=segment.text.trim().slice(0,400);
   for(const term of words(segment.text)){
    signal.terms.add(term);
    if(field==='title')signal.titleTerms.add(term);
@@ -134,7 +135,8 @@ function createForesightSearch({scanner=createScannerService(),enabled=()=>Boole
      if(!result.evidence)return null;
      if(result.evidence.source_coverage[0]?.original_file_sha256!==entry.sourceHash)
       throw Error('Scanner Foresight source changed');
-     return {version:{slug:entry.slug,blob:entry.blob,sourceHash:entry.sourceHash},result};
+     return {version:{slug:entry.slug,blob:entry.blob,sourceHash:entry.sourceHash},result,
+      signalTitles:new Map(signals.map(({signal})=>[signal.index,signal.title]))};
     }));
     if(results.some(result=>result.status==='rejected')&&snapshot===current)current.expiresAt=0;
     for(const result of results){

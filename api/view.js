@@ -2,14 +2,24 @@ const {get}=require('@vercel/blob');
 const {Readable}=require('node:stream');
 const {brotliDecompressSync}=require('node:zlib');
 const {send,valid,libraryRole}=require('./_auth');
-const {isPersonalPath}=require('./_library_access');
+const {isPersonalPath,cleanLibraryPath,libraryDocumentHref}=require('./_library_access');
+const {protectedTokenPattern,resolveProtectedCitation}=require('./_chat_citations');
+const {approvedIndex}=require('./_approved_sources');
+const {readMaster}=require('./_master_table');
 
-// Public documents outside Personal retain public links.
-const PATH=/^0[1-6]-[a-z-]+\/(?:[a-z0-9._+() -]+\/)*[^/]+\.(?:html?|pdf)$/i;
-function cleanPath(value){
-  if(typeof value!=='string'||value.length>1024||!PATH.test(value)||/[\\\u0000-\u001f]/.test(value))return null;
-  if(value.split('/').some(p=>p==='.'||p==='..'||p.startsWith('.')))return null;
-  return value;
+async function openCitation(req,res,readPublication){
+  if(!valid(req,'admin'))return send(res,libraryRole(req)?403:401,{error:'Admin sign-in required'});
+  const token=req.query.citation;
+  if(typeof token!=='string'||!protectedTokenPattern.test(token))return send(res,404,{error:'Citation unavailable'});
+  try{
+    const records=approvedIndex((await readPublication()).table);
+    const pathname=resolveProtectedCitation(token,records);
+    if(!pathname)return send(res,404,{error:'Citation unavailable'});
+    res.setHeader('Cache-Control','private, no-store');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Location',libraryDocumentHref('private',pathname));
+    return res.status(302).end();
+  }catch{return send(res,503,{error:'Citation unavailable'});}
 }
 function architectureReference(req,res){
   if(!libraryRole(req))return send(res,401,{error:'Knowledge Hub sign-in required'});
@@ -28,11 +38,13 @@ function architectureReference(req,res){
     return send(res,503,{error:'Architecture reference is unavailable'});
   }
 }
-module.exports=async function(req,res){
+function createHandler(readPublication=()=>readMaster({fresh:true})){
+ return async function(req,res){
   if(req.method!=='GET'&&req.method!=='HEAD')return send(res,405,{error:'Method not allowed'});
+  if(req.query.citation!==undefined)return openCitation(req,res,readPublication);
   if(req.query.reference==='architecture')return architectureReference(req,res);
   const access=req.query.access==='private'?'private':req.query.access==='public'?'public':null;
-  const pathname=cleanPath(req.query.pathname);
+  const pathname=cleanLibraryPath(req.query.pathname);
   if(!access||!pathname)return send(res,400,{error:'Invalid document request'});
   const personal=isPersonalPath(pathname);
   const restricted=personal||access==='private';
@@ -59,4 +71,7 @@ module.exports=async function(req,res){
     if(req.method==='HEAD'){file.stream.cancel?.();return res.end()}
     Readable.fromWeb(file.stream).on('error',()=>res.end()).pipe(res);
   }catch(error){return send(res,503,{error:'Unable to render document from Blob storage'})}
-};
+ };
+}
+module.exports=createHandler();
+module.exports.createHandler=createHandler;

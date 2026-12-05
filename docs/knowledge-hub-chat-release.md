@@ -12,6 +12,8 @@ Guest Chat uses the same governed retrieval service as the Unified MCP. It exclu
 
 The transcript lives in memory in the active Chat view. It clears on conversation exit, tab navigation, refresh, sign-out, or the existing 30-minute session expiry. Word exports render the checked answer using a session-bound encrypted receipt and recheck source approval and source versions. A new model call is unnecessary. The receipt and transcript are never written to document storage.
 
+Chat adds source details after answer verification. Public citations open in the library viewer. The published Master Table Summary appears for a signed-in library Guest or Admin according to their document access. An Admin can open cited Private library documents through a protected link. Scanner Foresight citations open the cited signal in the Knowledge Base viewer with a Guest or Admin library session.
+
 ## Implemented controls
 
 | Boundary | Control |
@@ -20,7 +22,7 @@ The transcript lives in memory in the active Chat view. It clears on conversatio
 | Retrieval | Only current Approved sources in the published Master Table are eligible. The Public scope excludes Personal before ranking. The Chat path rechecks publication and source ETags at retrieval, before model use and before answer or report release. Report and Chat citations show pseudonymous source labels and locations. |
 | Input and output | Local identifier checks precede provider calls. The configured moderation provider checks requests before retrieval, then assesses screened passages and the generated response. The model verifier checks claim support and disclosure. Reproduce-document requests, long verbatim overlap and cumulative per-source copying are restricted. |
 | PDF | The upload feature remains disabled in production. The implementation limits uploads to two PDFs subject to a 4 MB multipart limit, 40 pages each, and extraction quotas. A child process without ambient credentials parses text in memory and is killed on completion, error, deadline, or cancellation. Neither original files nor extracted text enter the Hub catalogue or persistence. Image-only pages are reported as a limitation. |
-| Word | A generated Office document is rendered locally through WebAssembly and counted before the same authenticated HTTP request can download it. The reference-renderer maximum is 25 pages. A renderer or policy failure prevents delivery. External links and original source attachments are outside the export template. |
+| Word | A generated Office document is rendered locally through WebAssembly and counted before download. The reference-renderer maximum is 25 pages. The download control reports errors beside the answer and provides a save link when the file is ready. Citation links use the Knowledge Hub viewers. Protected citations in a saved report use opaque links that require an Admin library session. |
 | Usage | Atomic rate and concurrency controls apply before retrieval and model calls. One shared daily pre-charge budget covers worst-case request costs. The default reservation is $0.50 per accepted request against a $5.00 daily limit, including failed requests. Recalibrate against the verified provider routes before widening access. |
 
 ## Server configuration

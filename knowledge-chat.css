@@ -24,5 +24,11 @@ article{background:white;border:1px solid #cbdad2;border-radius:.8rem;margin-top
 article p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.55rem 0}
 article details{margin-top:.75rem}
 article summary{cursor:pointer;font-weight:600}
+.chat-citation{border-top:1px solid #dfe9e4;margin-top:.65rem;padding-top:.55rem;overflow-wrap:anywhere}
+.chat-citation h3{font-size:.98rem;margin:.1rem 0}
+.chat-citation ul{margin:.25rem 0;padding-inline-start:1.35rem}
+.chat-citation a{color:#185748}
+.chat-citation h3 a{margin-inline-start:.6rem;font-size:.88rem;font-weight:500;display:inline-block}
+.chat-citation details{margin-top:.25rem}
 #chat-status{color:#6a3422;min-height:1.5rem}
 :focus-visible{outline:3px solid #19745d;outline-offset:2px}
