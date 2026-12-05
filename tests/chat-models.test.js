@@ -77,6 +77,46 @@ test('Unknown refs, document copying, and unverified claims do not reach release
   const result=await testAnswer(models('The reviewer missed the deadline.'));
   assert.equal(result.status,'unknown');
 });
+test('A Scanner claim rejected by precedence is retried using approved Hub evidence',async()=>{
+  const scanner={ref:'H2',source:'public:scanner/foresight_kb/automation-a.json',access:'public',hash:'scanner',
+    section:1,origin:'scanner_foresight',text:'Adoption remains experimental for the period under review.'};
+  const hub={...fixture,text:'Adoption moved into routine operation within the period under review.'};
+  let answers=0,checks=0;
+  const models={moderate:async texts=>texts.map(()=>false),ask:async (_id,kind,rules,input)=>{
+    if(kind==='chat_answer'){
+      if(++answers===1)return {status:'supported',claims:[{text:'Use remained at the trial stage.',refs:['H2']}]};
+      assert.deepEqual(input.evidence.map(p=>p.ref),['H1']);
+      return {status:'supported',claims:[{text:'Use became routine within that timeframe.',refs:['H1']}]};
+    }
+    if(++checks===1){
+      assert.deepEqual(input.claims[0].refs,['H2']);
+      assert.deepEqual(input.evidence.map(p=>p.source_kind),['knowledge_hub','scanner_foresight']);
+      assert.match(rules,/same claim, scope and period/);
+      return {supported:false};
+    }
+    return {supported:true};
+  }};
+  const result=await makeAnswer({question:'How far did adoption progress?',evidence:{passages:[hub,scanner]},
+    hub:{assertCurrent:async()=>{}},models,key:'test'});
+  assert.equal(answers,2);
+  assert.equal(checks,2);
+  assert.deepEqual(result.claims[0].refs,['H1']);
+  assert.equal(result.limited,true);
+});
+test('An eligible Scanner signal can support a general answer by itself',async()=>{
+  const scanner={ref:'H1',source:'public:scanner/foresight_kb/automation-a.json',access:'public',hash:'scanner',
+    section:1,origin:'scanner_foresight',text:'Adoption remains experimental for the period under review.'};
+  const models={moderate:async texts=>texts.map(()=>false),ask:async (_id,kind,rules,input)=>{
+    assert.match(rules,/support a general answer directly/);
+    assert.equal(input.evidence[0].source_kind,'scanner_foresight');
+    return kind==='chat_verification'?{supported:true}:
+      {status:'supported',claims:[{text:'Use remained at the trial stage.',refs:['H1']}]};
+  }};
+  const result=await makeAnswer({question:'How far did adoption progress?',evidence:{passages:[scanner]},
+    hub:{assertCurrent:async()=>{}},models,key:'test'});
+  assert.equal(result.status,'answer');
+  assert.match(result.citations[0].label,/^Scanner Foresight [a-f0-9]{12}$/);
+});
 test('Gemini Developer API is explicitly selected and rejects ineligible data before egress',async()=>{
   const config={CHAT_GEMINI_ENABLED:'true',CHAT_GEMINI_ROUTE:'developer-api',CHAT_GEMINI_CLASSES:'question,public',GEMINI_API_KEY:'synthetic'};
   let sent=0;

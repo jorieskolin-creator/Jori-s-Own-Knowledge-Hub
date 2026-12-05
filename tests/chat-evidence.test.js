@@ -112,3 +112,31 @@ test('Chat source verification normalizes quoted strong ETags and rejects weak v
   assert.equal(strongTag('W/"canonical"'),null);
   assert.equal(strongTag(''),null);
 });
+
+test('Chat admits screened Foresight without a Master Table entry and rechecks the same version on export',async()=>{
+  const blob={pathname:'foresight_kb/automation-version.json'};
+  const prefix='public:scanner/'+blob.pathname;
+  const version={slug:'automation',blob,sourceHash:'scanner-source-hash'};
+  const checked=[];
+  const chat=createChatEvidence({
+    publicOnly:true,
+    list:async()=>({blobs:[]}),
+    readPublication:async()=>({table:{records:[],published_records:[],publication:{status:'Approved'}}}),
+    foresight:{
+      search:async()=>({records:[{version,result:{evidence:{passages:[
+        {id:prefix,access:'public',source_sha256:version.sourceHash,section:1,start:0,
+         scanner_context:{record_type:'foresight_context'},passage:'Automation is changing delivery.'},
+        {id:prefix,access:'public',source_sha256:version.sourceHash,section:2,start:0,
+         scanner_context:{record_type:'foresight_context'},passage:'Contact Jane Example at jane@example.com.'}
+      ]}}}],incomplete:false}),
+      assertCurrent:async source=>{checked.push(source);if(checked.length>1)throw Error('Scanner source changed');}
+    }
+  });
+  const evidence=await chat.acquire('What is changing with automation?');
+  assert.equal(evidence.passages.length,1);
+  assert.equal(evidence.passages[0].origin,'scanner_foresight');
+  assert.equal(evidence.limited,true);
+  const receiptVersions=new Map(JSON.parse(JSON.stringify(chat.captureVersions(evidence.passages))));
+  await assert.rejects(()=>chat.assertCurrent(evidence.passages,receiptVersions),/Scanner source changed/);
+  assert.deepEqual(checked,[version,version]);
+});

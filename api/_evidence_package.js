@@ -81,7 +81,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity}={}){
   try{
    const file=await openFile(doc);
    if(!file||!file.stream)throw Error('Blob unavailable');
-   const index=doc.scanner_kind?await scannerJsonSegments(file,doc.scanner_kind,doc.scanner_slug):
+   const index=doc.scanner_kind?await scannerJsonSegments(file,doc.scanner_kind,doc.scanner_slug,doc.scanner_signal_indexes):
     doc.mime_type==='application/pdf'?await pdfSegments(file,deadline-Date.now()):await htmlSegments(file);
    const coverage=index.coverage;
    const matches=searchSegments(index.segments,req.query,1000);

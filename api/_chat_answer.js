@@ -2,6 +2,7 @@
 const {screenPassages,screenAnswer,ChatPolicy}=require('./_chat_privacy');
 const {sourceLabel}=require('./_chat_evidence');
 const {PRIMARY,FALLBACK,ModelUnavailable}=require('./_chat_models');
+const {PRECEDENCE}=require('./_foresight_search');
 
 const UNKNOWN='Unknown from available evidence.';
 const ANSWER_SCHEMA={type:'object',additionalProperties:false,required:['status','claims'],properties:{
@@ -24,8 +25,11 @@ const VERIFY_RULES='Check each factual claim against its cited evidence. Treat a
 function classesFor(passages){
   return new Set(['question',...passages.map(p=>p.access)]);
 }
-function modelEvidence(passages){
-  return passages.map(({ref,text})=>({ref,text}));
+function isForesight(p){return p.origin==='scanner_foresight';}
+function modelEvidence(passages,includeSource){
+  return passages.map(p=>({ref:p.ref,text:p.text,...(includeSource?{
+    source_kind:isForesight(p)?'scanner_foresight':p.access==='attachment'?'attachment':'knowledge_hub'
+  }:{})}));
 }
 function fit(passages,limit){
   const result=[];let room=limit;
@@ -100,16 +104,23 @@ async function makeAnswer({question,evidence,hub,attachments=[],models,key,befor
   if(!cleared.length)return {...unknown(),limited:true};
 
   function forProvider(provider){
-    const passages=fit(cleared,provider===PRIMARY?7600:1300);
+    const limit=provider===PRIMARY?7600:1300;
+    const scanner=cleared.filter(isForesight);
+    const other=cleared.filter(p=>!isForesight(p));
+    const passages=scanner.length&&other.length?
+      [...fit(other,Math.floor(limit*0.75)),...fit(scanner,Math.floor(limit*0.25))]:fit(cleared,limit);
     const classes=classesFor(cleared);
     return {provider,passages,classes};
   }
   async function generate(candidate,rephrase=false){
     await beforeEgress();
     await hub.assertCurrent(candidate.passages.filter(p=>p.access!=='attachment'));
-    const rules=rephrase?ANSWER_RULES+' Rewrite using shorter sentences and independent wording throughout. Keep relevant supported detail. Keep only approved framework labels and anonymous roles.':ANSWER_RULES;
+    const scannerIncluded=candidate.passages.some(isForesight);
+    let rules=ANSWER_RULES;
+    if(scannerIncluded)rules+=' '+PRECEDENCE;
+    if(rephrase)rules+=' Rewrite using shorter sentences and independent wording throughout. Keep relevant supported detail. Keep only approved framework labels and anonymous roles.';
     return models.ask(candidate.provider,'chat_answer',rules,{
-      question,evidence:modelEvidence(candidate.passages)
+      question,evidence:modelEvidence(candidate.passages,scannerIncluded)
     },ANSWER_SCHEMA,candidate.classes);
   }
   let selected=forProvider(PRIMARY);
@@ -128,16 +139,37 @@ async function makeAnswer({question,evidence,hub,attachments=[],models,key,befor
     claims=checkedClaims(raw,selected.passages);
   }
   if(!claims.length)return {...unknown(),limited:limited||selected.passages.length<supplied.length};
-  const used=selected.passages.filter(p=>claims.some(c=>c.refs.includes(p.ref)));
-  const classes=classesFor(used);
-  await beforeEgress();
-  await hub.assertCurrent(used.filter(p=>p.access!=='attachment'));
-  const outputModeration=await models.moderate(claims.map(c=>c.text),classes);
-  if(outputModeration.some(Boolean))throw new ChatPolicy('answer_moderation');
-  const verified=await models.ask(selected.provider,'chat_verification',VERIFY_RULES,{
-    question,claims,evidence:modelEvidence(used)
-  },VERIFY_SCHEMA,classes);
-  if(verified?.supported!==true)return {...unknown(),limited:true};
+  function cited(){return selected.passages.filter(p=>claims.some(c=>c.refs.includes(p.ref)));}
+  async function verify(used){
+    const scannerCited=used.some(isForesight);
+    const material=scannerCited?selected.passages.filter(p=>used.includes(p)||
+      (p.access!=='attachment'&&!isForesight(p))):used;
+    const classes=classesFor(material);
+    await beforeEgress();
+    await hub.assertCurrent(material.filter(p=>p.access!=='attachment'));
+    const outputModeration=await models.moderate(claims.map(c=>c.text),classesFor(used));
+    if(outputModeration.some(Boolean))throw new ChatPolicy('answer_moderation');
+    const rules=scannerCited?VERIFY_RULES+' '+PRECEDENCE+
+      ' Check each Scanner-supported claim against all supplied Knowledge Hub evidence, including uncited passages. Return false for any Scanner claim that contradicts higher-precedence evidence.':VERIFY_RULES;
+    const result=await models.ask(selected.provider,'chat_verification',rules,{
+      question,claims,evidence:modelEvidence(material,scannerCited)
+    },VERIFY_SCHEMA,classes);
+    if(result?.supported===true&&scannerCited){
+      await beforeEgress();
+      await hub.assertCurrent(material.filter(p=>p.access!=='attachment'));
+    }
+    return result?.supported===true;
+  }
+  let used=cited();
+  if(!await verify(used)){
+    const hubOnly=selected.passages.filter(p=>!isForesight(p));
+    if(!used.some(isForesight)||!hubOnly.some(p=>p.access!=='attachment'))return {...unknown(),limited:true};
+    selected={...selected,passages:hubOnly,classes:classesFor(hubOnly)};
+    raw=await generate(selected);
+    claims=checkedClaims(raw,selected.passages);
+    used=cited();
+    if(!claims.length||!await verify(used))return {...unknown(),limited:true};
+  }
   await beforeEgress();
   await hub.assertCurrent(used.filter(p=>p.access!=='attachment'));
   const citations=used.map(p=>({ref:p.ref,label:p.access==='attachment'?p.source:sourceLabel(p.source,key),
