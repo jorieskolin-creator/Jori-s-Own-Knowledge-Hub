@@ -3,7 +3,7 @@
 // scoped to current inventory and independently gated before returned text is released.
 const {list,get}=require('@vercel/blob');
 const {termsOf,evidenceRelevance,MAX_QUERY_LENGTH,MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
-const {validateRequest,validateMode,assembleEvidence}=require('./_evidence_package');
+const {validateRequest,validateMode,assembleEvidence,TIME_BUDGET_MS,hasAcquisitionTime}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover,validateBasis}=require('./_master_discovery');
 const {readMaster,sourceSignature}=require('./_master_table');
@@ -22,6 +22,41 @@ const GROUPS={
 };
 const SCOPES=['public','private'];
 const MCP_ACQUISITION={maxDocuments:MAX_UNIFIED_DOCUMENTS,concurrency:3};
+const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme']);
+const MAX_TOPIC_CONTRIBUTORS=8;
+function validateTopicStrategy(strategy='mixed'){
+ if(!TOPIC_STRATEGIES.includes(strategy))
+  throw new RequestInputError('TOPIC_SEARCH_STRATEGY','Topic search strategy must be one of: mixed, keyword_then_theme.');
+ return strategy;
+}
+function releaseTopicPass({discovery,evidence,excludedCount,timeLimited}){
+ if(!evidence){
+  const empty=governed.releaseTopic({status:'NO_LEXICAL_CANDIDATES',discovery,evidence:null});
+  if(timeLimited)return {...empty,delivery_status:'NO_SUPPORTING_EVIDENCE',
+   limitations:['The time budget elapsed before the selected sources could be examined. No absence conclusion is supported.']};
+  return empty;
+ }
+ const omitted=discovery.candidates_found-excludedCount-evidence.inspected_source_count;
+ return governed.releaseTopic({status:'EVIDENCE_PACKAGE_CREATED',discovery,evidence,
+  selected_ids:evidence.request.requested_document_ids,additional_candidates_not_examined:omitted,
+  discovery_coverage_status:omitted||discovery.unindexed_count||discovery.stale_count?'WARN':'CANDIDATES_EXAMINED',
+  verified_absence:false});
+}
+function passSummary(pass,result){
+ const {discovery,evidence,selectedCount,excludedCount,timeLimited}=pass;
+ const attempted=evidence?.requested_source_count??0;
+ return {
+  basis:discovery.discovery_basis,candidates_found:discovery.candidates_found,
+  candidate_pool_limited:discovery.candidates_truncated,
+  excluded_previously_attempted:excludedCount,selected_documents:selectedCount,
+  attempted_documents:attempted,inspected_documents:evidence?.inspected_source_count??0,
+  time_budget_limited:timeLimited||attempted<selectedCount,
+  extraction_complete:evidence?.source_extraction_complete??null,
+  passage_output_limited:evidence?.package_truncated??false,
+  returned_passages:result.evidence?.passages_returned??0,
+  delivery_status:result.delivery_status
+ };
+}
 function validateLimit(limit,maximum){
  if(!Number.isInteger(limit)||limit<1||limit>maximum)
   throw new RequestInputError('LIMIT_RANGE',`Limit must be an integer from 1 to ${maximum}.`);
@@ -140,21 +175,55 @@ function createService(deps={}){
    package_truncated:p.package_truncated,verified_absence:false,evidence_sufficiency:'NOT_ASSESSED',
    limitations:release.limitations};
  }
+ async function topicPass({query,mode,relevance,index,docs},
+  {basis='mixed',exclude=new Set(),deadline=Infinity,uniqueSourceLimit=Infinity}={}){
+  const discovery=await locate(query,docs,30,relevance,{index,basis});
+  const eligible=discovery.candidates.filter(d=>!exclude.has(d.id));
+  const ids=eligible.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
+  const timeLimited=ids.length>0&&!hasAcquisitionTime(deadline);
+  const pass={discovery,evidence:null,selectedCount:ids.length,
+   excludedCount:discovery.candidates.length-eligible.length,timeLimited};
+  if(!ids.length||timeLimited)return pass;
+  const selected=scopedDocuments(ids,docs);
+  pass.evidence=await assembleCall({query,mode,ids},selected,open,{
+   ...MCP_ACQUISITION,relevance,deadline,uniqueSourceLimit,stopAtDeadline:true
+  });
+  return pass;
+ }
  async function topic(args){
   const relevance=evidenceRelevance(args?.query);
-  const mode=validateMode(args.mode??undefined);
+  const strategy=validateTopicStrategy(args.search_strategy);
+  const mode=validateMode(args.mode??(strategy==='mixed'?'focused':'comprehensive'));
   const index=await approval.readApprovedIndex(masterCall);
   const docs=await catalog(index);
-  const found=await locate(args.query,docs,30,relevance,{index});
-  const ids=found.candidates.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
-  if(!ids.length)return governed.releaseTopic({status:'NO_LEXICAL_CANDIDATES',discovery:found,evidence:null});
-  const selected=scopedDocuments(ids,docs);
-  const evidence=await assembleCall({query:args.query,mode,ids},selected,open,{...MCP_ACQUISITION,relevance,stopAtDeadline:true});
-  const omitted=found.candidates_found-evidence.inspected_source_count;
-  return governed.releaseTopic({status:'EVIDENCE_PACKAGE_CREATED',
-   discovery:found,selected_ids:evidence.request.requested_document_ids,additional_candidates_not_examined:omitted,
-   discovery_coverage_status:omitted||found.unindexed_count||found.stale_count?'WARN':'CANDIDATES_EXAMINED',
-   evidence,verified_absence:false});
+  const context={query:args.query,mode,relevance,index,docs};
+  if(strategy==='mixed')return releaseTopicPass(await topicPass(context));
+
+  const deadline=Date.now()+TIME_BUDGET_MS;
+  const limits={deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS};
+  const keyword=await topicPass(context,{...limits,basis:'keyword'});
+  const keywordResult=releaseTopicPass(keyword);
+  let theme,themeResult,gap=null,followUp='NOT_NEEDED';
+  if(keywordResult.delivery_status==='BLOCKED')followUp='BLOCKED';
+  else if(keyword.timeLimited)followUp='TIME_BUDGET';
+  else if(!keywordResult.evidence){
+   gap=keyword.discovery.candidates_found?'NO_KEYWORD_PASSAGES':'NO_KEYWORD_CANDIDATES';
+   if(!hasAcquisitionTime(deadline))followUp='TIME_BUDGET';
+   else{
+    const exclude=new Set(keyword.evidence?.request.requested_document_ids??[]);
+    theme=await topicPass(context,{...limits,basis:'theme',exclude});
+    themeResult=releaseTopicPass(theme);
+    followUp=theme.timeLimited?'TIME_BUDGET':'ATTEMPTED';
+   }
+  }
+  const result=theme?.evidence?themeResult:keywordResult;
+  return {...result,search_trace:{
+   strategy,observed_lexical_gap:gap,theme_follow_up:followUp,
+   max_contributing_documents:MAX_TOPIC_CONTRIBUTORS,
+   time_budget_ms:TIME_BUDGET_MS,
+   keyword:passSummary(keyword,keywordResult),
+   theme:theme?passSummary(theme,themeResult):null
+  }};
  }
  async function execute(name,args={}){
   if(!governed.allowed(name))throw Error('Operation not available in governed evidence-only mode');
@@ -193,4 +262,4 @@ function createService(deps={}){
  }
  return {execute,catalog,locate,retrieve,topic,verify,open,scopedDocuments};
 }
-module.exports={createService,permitted,metadata,CATS,SCOPES};
+module.exports={createService,permitted,metadata,CATS,SCOPES,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy};

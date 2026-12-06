@@ -50,6 +50,24 @@ function harness(config={}){
    }
  });
 }
+function topicFixture(entries,onOpen=()=>{}){
+ const collection=entries.map(({slug,text,key_terms=[],themes=[]})=>{
+  const blob={pathname:'02-frameworks/'+slug+'.html',size:Buffer.byteLength(text),uploadedAt:'2026-11-12T09:00:00Z'};
+  const row={...entryFromDoc(metadata(blob,'public')),review_status:'Approved',key_terms,themes};
+  return {blob,text,row};
+ });
+ const records=collection.map(c=>c.row);
+ return createService({
+  publicOnly:true,
+  list:async()=>({blobs:collection.map(c=>c.blob)}),
+  get:async path=>{
+   onOpen(path);
+   const doc=collection.find(c=>c.blob.pathname===path);
+   return {size:doc.blob.size,stream:new Blob([doc.text]).stream()};
+  },
+  readMaster:async()=>({table:{records,published_records:records,publication:{status:'Approved'}}})
+ });
+}
 function response(){
  return {statusCode:200,headers:{},text:'',
   setHeader(k,v){this.headers[k.toLowerCase()]=v;return this;},
@@ -148,6 +166,8 @@ test('Unified tool list exposes governed operations, including Scanner, with no 
  assert.deepEqual(discovery.inputSchema.properties.basis.enum,['mixed','keyword','theme']);
  const retrieval=resp.body.result.tools.find(t=>t.name==='retrieve_evidence');
  assert.equal(retrieval.inputSchema.properties.ids.maxItems,12);
+ const topic=resp.body.result.tools.find(t=>t.name==='retrieve_topic_evidence');
+ assert.deepEqual(topic.inputSchema.properties.search_strategy.enum,['mixed','keyword_then_theme']);
 });
 test('Scanner retrieval requires the Unified OAuth audience',async()=>{
  const result=await rpc(handler,'tools/call',{
@@ -194,6 +214,7 @@ test('Unified endpoint reports the violated input rule before accessing storage'
   ['retrieve_evidence',{query:'governance',ids:Array.from({length:13},(_,i)=>'public:02-frameworks/guide-'+i+'.html')},'SOURCE_ID_COUNT',/1–12 source IDs/],
   ['retrieve_evidence',{query:'governance',ids:[1]},'SOURCE_ID_TYPE',/must be a string/],
   ['retrieve_evidence',{query:'governance',ids:[privateId,privateId]},'DUPLICATE_SOURCE_IDS',/Remove duplicate IDs/],
+  ['retrieve_topic_evidence',{query:'governance',search_strategy:'unknown'},'TOPIC_SEARCH_STRATEGY',/mixed, keyword_then_theme/],
   ['retrieve_topic_evidence',{query:'governance',mode:'secret-mode'},'RETRIEVAL_MODE',/focused, comparative, comprehensive/]
  ];
  for(const [name,args,reason,message] of cases){
@@ -313,6 +334,95 @@ test('A source withdrawn after discovery snapshot is rejected at acquisition',as
  assert.equal(result.delivery_status,'BLOCKED');
  assert.equal(result.evidence,null);
  assert.ok(result.retrieval_quality.blocking_reasons.includes('UNEXAMINED_SOURCE'));
+});
+
+const topicSearch={query:'workflow redesign',search_strategy:'keyword_then_theme'};
+const gapFixture=[
+ {slug:'overview',text:'<p>Customer contact instructions and office hours.</p>',
+  key_terms:[topicSearch.query],themes:[topicSearch.query]},
+ {slug:'operations',text:'<p>Workflow redesign assigned permanent responsibility for each handoff.</p>',
+  themes:[topicSearch.query]}
+];
+test('A lexical gap triggers one theme pass on the same query without rereading attempted sources',async()=>{
+ const opened=[],foresightQueries=[];
+ const service=topicFixture(gapFixture,path=>opened.push(path));
+ const fn=handler.createHandler({service,foresight:{search:async query=>{
+  foresightQueries.push(query);
+  return null;
+ }}});
+ const {body}=await rpc(fn,'tools/call',{name:'retrieve_topic_evidence',arguments:topicSearch},bearer(OAuth.UNIFIED_RESOURCE));
+ assert.equal(body.result.isError,false);
+ const result=body.result.structuredContent;
+ assert.equal(result.search_trace.observed_lexical_gap,'NO_KEYWORD_PASSAGES');
+ assert.equal(result.search_trace.keyword.inspected_documents,1);
+ assert.equal(result.search_trace.keyword.returned_passages,0);
+ assert.equal(result.search_trace.theme_follow_up,'ATTEMPTED');
+ assert.equal(result.search_trace.theme.excluded_previously_attempted,1);
+ assert.equal(result.search_trace.theme.inspected_documents,1);
+ assert.deepEqual(opened,['02-frameworks/overview.html','02-frameworks/operations.html']);
+ assert.deepEqual(foresightQueries,[topicSearch.query]);
+ assert.equal(result.discovery.discovery_basis,'theme');
+ assert.equal(result.evidence.request.mode,'comprehensive');
+ assert.equal(result.evidence.passages[0].id,'public:02-frameworks/operations.html');
+ assert.equal(result.verified_absence,false);
+});
+
+test('A released keyword match skips the theme pass and counts byte-identical copies once',async()=>{
+ const entries=Array.from({length:11},(_,i)=>({
+  slug:'operations-'+String(i).padStart(2,'0'),key_terms:[topicSearch.query],
+  text:'<p>Workflow redesign assigned permanent responsibility for handoffs in unit '+Math.max(1,i)+'.</p>'
+ }));
+ const opened=[];
+ const service=topicFixture([...entries,gapFixture[1]],path=>opened.push(path));
+ const result=await service.topic(topicSearch);
+ assert.equal(result.search_trace.theme_follow_up,'NOT_NEEDED');
+ assert.equal(result.search_trace.theme,null);
+ assert.equal(result.search_trace.observed_lexical_gap,null);
+ assert.equal(result.search_trace.keyword.inspected_documents,11);
+ assert.equal(opened.length,11);
+ const contributors=new Set(result.evidence.passages.map(p=>p.id));
+ const contentHashes=new Set(result.evidence.passages.map(p=>p.source_sha256));
+ assert.equal(contributors.size,8);
+ assert.equal(contentHashes.size,contributors.size);
+ assert.ok(result.evidence.limitations.some(note=>note.includes('one copy')));
+});
+
+test('The strategy can examine two disjoint batches while keeping each evidence package bounded',async()=>{
+ const entries=[
+  ...Array.from({length:12},(_,i)=>({slug:'keyword-'+i,text:'<p>Office contact instructions.</p>',
+   key_terms:[topicSearch.query],themes:[topicSearch.query]})),
+  ...Array.from({length:13},(_,i)=>({slug:'theme-'+i,text:'<p>Workflow redesign assigned ownership in unit '+i+'.</p>',
+   themes:[topicSearch.query]}))
+ ];
+ const opened=[];
+ const result=await topicFixture(entries,path=>opened.push(path)).topic(topicSearch);
+ assert.equal(opened.length,24);
+ assert.equal(new Set(opened).size,24);
+ assert.equal(result.search_trace.keyword.inspected_documents,12);
+ assert.equal(result.search_trace.theme.inspected_documents,12);
+ assert.equal(result.additional_candidates_not_examined,1);
+ assert.equal(result.evidence.request.requested_document_ids.length,12);
+ assert.equal(new Set(result.evidence.passages.map(p=>p.id)).size,8);
+});
+
+test('The theme pass shares the keyword time budget and does not recover an integrity block',async t=>{
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ const timed=await topicFixture(gapFixture,()=>{now+=24000;}).topic(topicSearch);
+ assert.equal(timed.search_trace.theme_follow_up,'TIME_BUDGET');
+ assert.equal(timed.search_trace.theme,null);
+ assert.equal(timed.evidence,null);
+ assert.equal(timed.verified_absence,false);
+
+ const opened=[];
+ const blocked=await topicFixture(gapFixture,path=>{
+  opened.push(path);
+  throw Error('Source withdrawn');
+ }).topic(topicSearch);
+ assert.deepEqual(opened,['02-frameworks/overview.html']);
+ assert.equal(blocked.delivery_status,'BLOCKED');
+ assert.equal(blocked.search_trace.theme_follow_up,'BLOCKED');
+ assert.equal(blocked.search_trace.observed_lexical_gap,null);
 });
 
 test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{
