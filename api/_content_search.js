@@ -7,9 +7,11 @@ const {RequestInputError}=require('./_request_errors');
 const MAX_HTML_BYTES=6*1024*1024;
 const MAX_RESULTS=20;
 const MAX_DOCUMENTS=4;
+const MAX_UNIFIED_DOCUMENTS=12;
 const MAX_QUERY_LENGTH=200;
 const MAX_QUERY_TERMS=20;
 const WINDOW=1800,OVERLAP=240,MAX_PASSAGE=900;
+const QUERY_STOP_WORDS=new Set('a an and are as at be been being but by can could did do does for from had has have how in into is it me of on or please should show tell than that the their them there these they this to use was were what when where which who why will with would you your'.split(' '));
 function termsOf(query){
  if(typeof query!=='string'||query.trim().length<2||query.length>MAX_QUERY_LENGTH)
   throw new RequestInputError('QUERY_LENGTH',`Query must be a string of 2–${MAX_QUERY_LENGTH} characters.`);
@@ -19,6 +21,21 @@ function termsOf(query){
  if(terms.length>MAX_QUERY_TERMS)
   throw new RequestInputError('QUERY_TOO_MANY_TERMS',`Query exceeds ${MAX_QUERY_TERMS} distinct searchable terms. Shorten it to the key search terms.`);
  return terms;
+}
+function evidenceRelevance(query){
+ termsOf(query);
+ const topic=query.replace(/^\s*(?:what|which) signals show(?: that)?\s+/iu,'');
+ const terms=[...new Set((topic.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[])
+  .filter(word=>word.length>1&&!QUERY_STOP_WORDS.has(word)))].slice(0,MAX_QUERY_TERMS);
+ const minimum=terms.length>=5?3:Math.min(2,terms.length);
+ return {
+  terms,
+  matches(text){
+   const present=new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]);
+   return terms.filter(word=>present.has(word));
+  },
+  accepts(hits){return minimum>0&&hits.length>=minimum;}
+ };
 }
 function plainHtml(s){
  return s.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,' ')
@@ -117,4 +134,4 @@ async function searchFile(file,mime,query,limit,timeoutMs){
  const index=mime==='application/pdf'?await pdfSegments(file,timeoutMs):await htmlSegments(file);
  return {...searchSegments(index.segments,query,limit),coverage:index.coverage};
 }
-module.exports={searchFile,searchSegments,pdfSegments,htmlSegments,termsOf,windows,MAX_RESULTS,MAX_DOCUMENTS,MAX_QUERY_LENGTH,MAX_QUERY_TERMS};
+module.exports={searchFile,searchSegments,pdfSegments,htmlSegments,termsOf,evidenceRelevance,windows,MAX_RESULTS,MAX_DOCUMENTS,MAX_UNIFIED_DOCUMENTS,MAX_QUERY_LENGTH,MAX_QUERY_TERMS};

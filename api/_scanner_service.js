@@ -1,7 +1,7 @@
 'use strict';
 const {list,get}=require('@vercel/blob');
 const {scannerSlug}=require('./_scanner_json');
-const {termsOf}=require('./_content_search');
+const {evidenceRelevance}=require('./_content_search');
 const {assembleEvidence,validateMode}=require('./_evidence_package');
 const governed=require('./_governed_evidence');
 const {RequestInputError}=require('./_request_errors');
@@ -69,16 +69,16 @@ function createScannerService({listBlob=list,getBlob=get,store=()=>process.env.S
  async function assertCurrentForesight({slug,blob},abortSignal){
   if(!sameVersion(await latest('foresight',slug,abortSignal),blob))throw Error('Scanner source changed during retrieval');
  }
- async function assembleRecord({kind,subject,query,mode,slug,blob,signalIndexes,abortSignal,deadline}){
+ async function assembleRecord({kind,subject,query,mode,slug,blob,signalIndexes,abortSignal,deadline,relevance}){
   const pathname='scanner/'+blob.pathname;
   const doc={id:'public:'+pathname,pathname,title:subject,access:'public',scanner_kind:kind,scanner_slug:slug,
    scanner_signal_indexes:signalIndexes};
-  const pack=await assembleEvidence({query,ids:[doc.id],mode},[doc],()=>readVersion(blob,abortSignal),{deadline});
+  const pack=await assembleEvidence({query,ids:[doc.id],mode},[doc],()=>readVersion(blob,abortSignal),{deadline,relevance});
   if(!sameVersion(await latest(kind,slug,abortSignal),blob))throw Error('Scanner source changed during retrieval');
   return governed.releasePackage(pack);
  }
  async function retrieve(args){
-  termsOf(args?.query);
+  const relevance=evidenceRelevance(args?.query);
   const mode=validateMode(args.mode);
   if(!['company','foresight'].includes(args.kind)||typeof args.subject!=='string'||args.subject.length>200)
    throw new RequestInputError('SCANNER_SUBJECT','Provide a company name or foresight theme slug and its kind.');
@@ -87,7 +87,7 @@ function createScannerService({listBlob=list,getBlob=get,store=()=>process.env.S
   const blob=await latest(args.kind,slug);
   if(!blob)return {governed_mode:'EVIDENCE_ONLY',delivery_status:'NO_SOURCE_CANDIDATES',evidence:null,
    verified_absence:false,limitations:['No matching Scanner record was found. This does not establish absence.']};
-  const result=await assembleRecord({kind:args.kind,subject:args.subject,query:args.query,mode,slug,blob});
+  const result=await assembleRecord({kind:args.kind,subject:args.subject,query:args.query,mode,slug,blob,relevance});
   result.source_policy='scanner_processed_records';
   result.source_updated_at=blob.uploadedAt??null;
   result.limitations.push('Scanner records use their processing and verification status. This route does not use Master Table document approval.');
