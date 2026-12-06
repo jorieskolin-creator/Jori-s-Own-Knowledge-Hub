@@ -142,6 +142,8 @@ test('Unified tool list exposes governed operations, including Scanner, with no 
  assert.ok(resp.body.result.tools.every(t=>t.securitySchemes?.[0]?.type==='oauth2'));
  const discovery=resp.body.result.tools.find(t=>t.name==='discover_sources');
  assert.match(discovery.inputSchema.properties.query.description,/20 distinct searchable terms/);
+ const retrieval=resp.body.result.tools.find(t=>t.name==='retrieve_evidence');
+ assert.equal(retrieval.inputSchema.properties.ids.maxItems,12);
 });
 test('Scanner retrieval requires the Unified OAuth audience',async()=>{
  const result=await rpc(handler,'tools/call',{
@@ -183,7 +185,8 @@ test('Unified endpoint reports the violated input rule before accessing storage'
   ['discover_sources',{query:Array.from({length:21},(_,i)=>'term'+i).join(' ')},
    'QUERY_TOO_MANY_TERMS',/20 distinct searchable terms/],
   ['discover_sources',{query:'governance',limit:31},'LIMIT_RANGE',/1 to 30/],
-  ['retrieve_evidence',{query:'governance',ids:[]},'SOURCE_ID_COUNT',/1–4 source IDs/],
+  ['retrieve_evidence',{query:'governance',ids:[]},'SOURCE_ID_COUNT',/1–12 source IDs/],
+  ['retrieve_evidence',{query:'governance',ids:Array.from({length:13},(_,i)=>'public:02-frameworks/guide-'+i+'.html')},'SOURCE_ID_COUNT',/1–12 source IDs/],
   ['retrieve_evidence',{query:'governance',ids:[1]},'SOURCE_ID_TYPE',/must be a string/],
   ['retrieve_evidence',{query:'governance',ids:[privateId,privateId]},'DUPLICATE_SOURCE_IDS',/Remove duplicate IDs/],
   ['retrieve_topic_evidence',{query:'governance',mode:'secret-mode'},'RETRIEVAL_MODE',/focused, comparative, comprehensive/]
@@ -250,15 +253,61 @@ test('Master Table discovery hints cannot become answer evidence without matchin
  const records=['public','private'].map(scope=>{
   const base=metadata(blob(scope),scope);
   return {...base,source_signature:sourceSignature(base),source_available:true,source_changed:false,
-   review_status:'Approved',summary:'Quantum topology control is documented here',key_terms:['quantum topology'],
+   review_status:'Approved',summary:'Quantum governance is documented here',key_terms:['quantum governance'],
    themes:['quantum anomaly'],review_notes:'Unverified wording is not source evidence'};
  });
  const h=harness({records});
- const search=await h.execute('discover_sources',{query:'quantum topology'});
+ const search=await h.execute('discover_sources',{query:'quantum governance'});
  assert.equal(search.candidates_found,2);
  assert.ok(search.candidates.every(c=>!('review_notes' in c)));
- const r=await h.topic({query:'quantum topology'});
+ const r=await h.topic({query:'quantum governance'});
  assert.equal(r.delivery_status,'NO_SUPPORTING_EVIDENCE');
  assert.equal(r.evidence,null);
  assert.equal(r.retrieval_quality.verified_absence,false);
+});
+
+test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{
+ const collection=Array.from({length:14},(_,i)=>{
+  const access=i%2?'private':'public';
+  const pathname='02-frameworks/'+(i===13?'office-automation':'workflow-redesign-'+String(i).padStart(2,'0'))+'.html';
+  const text=i===0||i===13?'<p>The workflow tracks kitchen orders.</p>':
+   '<p>Teams moved generative AI from pilots into workflow redesign with explicit review roles.</p>';
+  const b={pathname,size:Buffer.byteLength(text),uploadedAt:'2026-11-12T09:00:00Z'};
+  const row=entryFromDoc(metadata(b,access));
+  return {access,b,text,row:{...row,review_status:'Approved',summary:i===13?'Kitchen workflow':'Generative AI pilots and workflow redesign'}};
+ });
+ const records=collection.map(c=>c.row),opened=[];
+ let onRead;
+ const service=createService({
+  list:async({storeId})=>({blobs:collection.filter(c=>c.access===(storeId===publicStore?'public':'private')).map(c=>c.b)}),
+  get:async(path,{access})=>{
+   const doc=collection.find(c=>c.b.pathname===path&&c.access===access);
+   opened.push(doc.row.id);
+   onRead?.();
+   return {size:doc.b.size,stream:new Blob([doc.text]).stream()};
+  },
+  readMaster:async()=>({table:{records,published_records:records,publication:{status:'Approved'}}})
+ });
+ const query='What signals show that generative AI is moving from pilots into workflow redesign?';
+ const result=await service.topic({query,mode:'comprehensive'});
+ assert.equal(result.discovery.candidates_found,13);
+ assert.equal(result.additional_candidates_not_examined,1);
+ assert.equal(opened.length,12);
+ assert.ok(opened.includes(collection[0].row.id));
+ assert.ok(!opened.includes(collection[13].row.id));
+ assert.equal(result.evidence.inspected_source_count,12);
+ assert.equal(result.evidence.passages_returned,11);
+ assert.ok(result.evidence.passages.every(p=>p.matched_terms.length>=3&&!p.passage.includes('kitchen')));
+ const explicit=await service.execute('retrieve_evidence',{query,ids:result.selected_ids,mode:'comprehensive'});
+ assert.equal(explicit.evidence.inspected_source_count,12);
+ assert.deepEqual(explicit.evidence.passages.map(p=>p.id),result.evidence.passages.map(p=>p.id));
+
+ let now=Date.now();
+ t.mock.method(Date,'now',()=>now);
+ onRead=()=>{now+=8000;};
+ const limited=await service.topic({query});
+ assert.equal(limited.evidence.inspected_source_count,3);
+ assert.equal(limited.additional_candidates_not_examined,10);
+ assert.equal(limited.discovery_coverage_status,'WARN');
+ assert.ok(limited.evidence.limitations.some(note=>note.includes('time budget')));
 });

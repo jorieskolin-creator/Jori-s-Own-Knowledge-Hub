@@ -3,7 +3,7 @@
 const OAuth=require('./_oauth');
 const {createService}=require('./_governed_unified');
 const governed=require('./_governed_evidence');
-const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_DOCUMENTS,termsOf}=require('./_content_search');
+const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_UNIFIED_DOCUMENTS,evidenceRelevance}=require('./_content_search');
 const {MODES,validateMode}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {createScannerService}=require('./_scanner_service');
@@ -14,8 +14,9 @@ const SECURITY=[{type:'oauth2',scopes:['documents:read']}];
 const ID={type:'string',minLength:8,maxLength:1150};
 const QUERY_GUIDANCE=`Use a concise query of 2–${MAX_QUERY_LENGTH} characters with at most ${MAX_QUERY_TERMS} distinct searchable terms.`;
 const QUERY={type:'string',minLength:2,maxLength:MAX_QUERY_LENGTH,description:QUERY_GUIDANCE};
-const IDS={type:'array',items:ID,minItems:1,maxItems:MAX_DOCUMENTS,uniqueItems:true};
+const IDS={type:'array',items:ID,minItems:1,maxItems:MAX_UNIFIED_DOCUMENTS,uniqueItems:true};
 const MODE={type:'string',enum:Object.keys(MODES)};
+const SUPPORT_GUIDANCE=' Use only relevant released passages as evidence. If they cannot support an answer, report the gap without guessing.';
 function tool(name,description,properties={},required=[]){
  return {name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},
   annotations:READ_ONLY,securitySchemes:SECURITY};
@@ -29,11 +30,11 @@ const TOOLS=[
   {id:ID},['id']),
  tool('discover_sources','Rank Approved Hub documents and report matching Scanner Foresight signals separately. '+QUERY_GUIDANCE,
   {query:QUERY,limit:{type:'integer',minimum:1,maximum:30}},['query']),
- tool('retrieve_evidence','Acquire bounded Evidence Packages from 1–4 Approved Public/Private IDs. '+QUERY_GUIDANCE,
+ tool('retrieve_evidence',`Acquire bounded Evidence Packages from 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private IDs. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
- tool('retrieve_topic_evidence','Acquire governed evidence from Approved Hub sources and matching Scanner Foresight signals. Use foresight.evidence_packages for relevant Tier 1 trend evidence and follow the reported source precedence. '+QUERY_GUIDANCE,
+ tool('retrieve_topic_evidence',`Examine up to ${MAX_UNIFIED_DOCUMENTS} eligible, matching Approved Hub documents. Scanner Foresight evidence is returned separately in foresight.evidence_packages. Follow the reported Tier 1 source precedence. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
   {query:QUERY,mode:MODE},['query']),
- tool('verify_coverage','Recheck deterministic integrity for 1–4 Approved Public/Private sources and return coverage diagnostics. '+QUERY_GUIDANCE,
+ tool('verify_coverage',`Recheck deterministic integrity for 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private sources and return coverage diagnostics. `+QUERY_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
  tool('retrieve_scanner_evidence','Retrieve processed Scanner company or foresight records as governed evidence. Company requires an exact company name. Foresight requires the theme slug. Foresight is general context, not company-specific evidence. '+QUERY_GUIDANCE,
   {query:QUERY,kind:{type:'string',enum:['company','foresight']},subject:{type:'string',minLength:1,maxLength:200},mode:MODE},['query','kind','subject'])
@@ -80,15 +81,15 @@ async function handleUnified(req,res,{service,scanner,foresight}){
   let value;
   if(name==='retrieve_scanner_evidence')value=await scanner.retrieve(args);
   else if(name==='retrieve_topic_evidence'||name==='discover_sources'){
-   termsOf(args.query);
+   const relevance=evidenceRelevance(args.query);
    const withEvidence=name==='retrieve_topic_evidence';
    let hub,signals;
    if(withEvidence){
     validateMode(args.mode);
-    [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true})]);
+    [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true,relevance})]);
    }else{
     hub=await service.execute(name,args);
-    signals=await foresight.search(args.query);
+    signals=await foresight.search(args.query,{relevance});
    }
    value=hub;
    if(signals){

@@ -2,23 +2,24 @@
 // Master Table discovery is a hint layer, never a substitute for source evidence.
 const {readMaster,sourceSignature,discoveryRecords}=require('./_master_table');
 const {termsOf}=require('./_content_search');
-function relevance(query,entry){
- const q=query.toLocaleLowerCase('en').trim(),terms=termsOf(query);
+function relevance(query,entry,filter){
+ const q=filter?.terms.join(' ')??query.toLocaleLowerCase('en').trim(),terms=filter?.terms??termsOf(query);
  const title=String(entry.title||'').toLocaleLowerCase('en');
  const summary=String(entry.summary||'').toLocaleLowerCase('en');
  const metadata=String(entry.pathname||'').toLocaleLowerCase('en');
  const keys=(entry.key_terms||[]).join(' ').toLocaleLowerCase('en');
  const themes=(entry.themes||[]).join(' ').toLocaleLowerCase('en');
- const hit=terms.filter(t=>[title,summary,keys,themes,metadata].some(s=>s.includes(t)));
- if(!hit.length)return null;
+ const fields=[title,summary,keys,themes,metadata];
+ const hit=filter?filter.matches(fields.join(' ')):terms.filter(t=>fields.some(s=>s.includes(t)));
+ if(!hit.length||(filter&&!filter.accepts(hit)))return null;
  const score=hit.length*2+(hit.length===terms.length?8:0)+
   (title.includes(q)?15:0)+(keys.includes(q)?14:0)+
   (themes.includes(q)?12:0)+(summary.includes(q)?10:0)+
   (metadata.includes(q)?4:0)+
-  terms.reduce((n,t)=>n+(keys.includes(t)?6:0)+(themes.includes(t)?5:0)+(summary.includes(t)?2:0)+(title.includes(t)?3:0),0);
+  hit.reduce((n,t)=>n+(keys.includes(t)?6:0)+(themes.includes(t)?5:0)+(summary.includes(t)?2:0)+(title.includes(t)?3:0),0);
  return {score,matching_terms:hit};
 }
-async function discover(query,scope,docs,limit=12,indexOverride=null){
+async function discover(query,scope,docs,limit=12,indexOverride=null,filter){
  termsOf(query);
  if(!['public','private'].includes(scope))throw Error('Invalid discovery scope');
  if(!Number.isInteger(limit)||limit<1||limit>30)throw Error('limit must be 1–30');
@@ -37,7 +38,7 @@ async function discover(query,scope,docs,limit=12,indexOverride=null){
   }
   const approved=true;
   const entry=r;
-  const v=relevance(query,entry);
+  const v=relevance(query,entry,filter);
   if(v)found.push({id:d.id,title:entry.title||d.title,pathname:d.pathname,
    source_kind:'approved_master_table',summary_available:!!r.summary,
    key_terms_available:approved&&!!r.key_terms?.length,

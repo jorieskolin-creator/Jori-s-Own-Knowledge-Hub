@@ -49,15 +49,16 @@ async function registryTerms(scanner,signal){
  }));
 }
 
-function matchIndex(entries,terms){
+function matchIndex(entries,terms,relevance){
  const matches=[];
  for(const entry of entries){
   const ranked=entry.signals.map(signal=>{
    const hits=terms.filter(term=>signal.terms.has(term));
+   if(relevance&&!relevance.accepts(hits))return {signal,score:0};
    const score=hits.length*3+hits.filter(term=>signal.titleTerms.has(term)).length*2;
    return {signal,score};
   }).filter(match=>match.score>0).sort((a,b)=>b.score-a.score||a.signal.index-b.signal.index);
-  const matchedTheme=!ranked.length&&(
+  const matchedTheme=!relevance&&!ranked.length&&(
    terms.every(term=>entry.themeTerms.has(term))||
    (terms.length>=2&&terms.every(term=>entry.registryTerms?.has(term))));
   if(matchedTheme){
@@ -106,8 +107,8 @@ function createForesightSearch({scanner=createScannerService(),enabled=()=>Boole
   refresh??=build().then(result=>(snapshot=result)).finally(()=>{refresh=undefined;});
   return refresh;
  }
- async function search(query,{withEvidence=false,signal:requestSignal,deadline=Infinity}={}){
-  const terms=[...words(termsOf(query).join(' '))];
+ async function search(query,{withEvidence=false,signal:requestSignal,deadline=Infinity,relevance}={}){
+  const terms=relevance?.terms??[...words(termsOf(query).join(' '))];
   if(!enabled())return null;
   const finishBy=Math.min(deadline,now()+LOOKUP_BUDGET_MS);
   const timeout=AbortSignal.timeout(Math.max(0,finishBy-now()));
@@ -117,7 +118,7 @@ function createForesightSearch({scanner=createScannerService(),enabled=()=>Boole
    signal.throwIfAborted();
    const current=await index();
    signal.throwIfAborted();
-   const ranked=matchIndex(current.entries,terms);
+   const ranked=matchIndex(current.entries,terms,relevance);
    const selected=ranked.slice(0,MAX_THEME_MATCHES);
    const matches=selected.map(({entry,signals})=>({
     theme:entry.theme,theme_slug:entry.slug,
@@ -131,7 +132,7 @@ function createForesightSearch({scanner=createScannerService(),enabled=()=>Boole
    if(withEvidence){
     const results=await Promise.allSettled(selected.map(async ({entry,signals,matchedTheme})=>{
      const result=await scanner.assembleRecord({kind:'foresight',subject:entry.theme,query:matchedTheme?entry.theme:query,mode:'focused',
-      slug:entry.slug,blob:entry.blob,signalIndexes:signals.map(({signal})=>signal.index),abortSignal:signal,deadline:finishBy});
+      slug:entry.slug,blob:entry.blob,signalIndexes:signals.map(({signal})=>signal.index),abortSignal:signal,deadline:finishBy,relevance});
      if(!result.evidence)return null;
      if(result.evidence.source_coverage[0]?.original_file_sha256!==entry.sourceHash)
       throw Error('Scanner Foresight source changed');

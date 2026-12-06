@@ -1,6 +1,7 @@
 'use strict';
 // Deterministic retrieval-integrity gate. PASS never asserts factual correctness or semantic completeness.
 const {createHash}=require('node:crypto');
+const {MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
 const POLICY_VERSION='retrieval-integrity-v2';
 const sha256=s=>createHash('sha256').update(s,'utf8').digest('hex');
 function passageHash(p){
@@ -31,7 +32,7 @@ function evaluateRetrieval(packageData){
  const passages=Array.isArray(packageData.passages)?packageData.passages:[];
  const requested=packageData.request?.requested_document_ids||[];
  const failures=packageData.failures||[];
- if(!Array.isArray(requested)||requested.length<1||requested.length>4)
+ if(!Array.isArray(requested)||requested.length<1||requested.length>MAX_UNIFIED_DOCUMENTS)
   reasons.push('INVALID_REQUEST_SCOPE');
  if(!Array.isArray(failures)||!Array.isArray(packageData.source_coverage)||!Array.isArray(packageData.passages))
   reasons.push('INVALID_PACKAGE_STRUCTURE');

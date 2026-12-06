@@ -2,7 +2,7 @@
 // Governed unified Public + Private evidence service. All retrieval is deterministic,
 // scoped to current inventory and independently gated before returned text is released.
 const {list,get}=require('@vercel/blob');
-const {termsOf,MAX_QUERY_LENGTH}=require('./_content_search');
+const {termsOf,evidenceRelevance,MAX_QUERY_LENGTH,MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
 const {validateRequest,validateMode,assembleEvidence}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover}=require('./_master_discovery');
@@ -21,6 +21,7 @@ const GROUPS={
  'solution-assurance-concept':'Solution Assurance Concept'
 };
 const SCOPES=['public','private'];
+const MCP_ACQUISITION={maxDocuments:MAX_UNIFIED_DOCUMENTS,concurrency:3};
 function validateLimit(limit,maximum){
  if(!Number.isInteger(limit)||limit<1||limit>maximum)
   throw new RequestInputError('LIMIT_RANGE',`Limit must be an integer from 1 to ${maximum}.`);
@@ -73,11 +74,11 @@ function createService(deps={}){
   if(unique.size!==docs.length)throw Error('Duplicate source identifiers in catalog');
   return approval.authorizedCatalog(docs,masterCall);
  }
- async function open(doc){
+ async function open(doc,{abortSignal}={}){
   if(!doc||!scopes.includes(doc.access)||doc.id!==doc.access+':'+doc.pathname||!allowedPath(doc.pathname))
    throw Error('Invalid source authorization');
   await approval.requireApprovedSource(doc,masterCall);
-  return sourceCall(doc.pathname,{access:doc.access,storeId:stores[doc.access]()},doc);
+  return sourceCall(doc.pathname,{access:doc.access,storeId:stores[doc.access](),...(abortSignal?{abortSignal}:{})},doc);
  }
  function scopedDocuments(ids,docs){
   const indexed=new Map(docs.map(d=>[d.id,d]));
@@ -87,7 +88,7 @@ function createService(deps={}){
   if(selected.some(d=>!d))throw new SourceAccessError('Source ID outside current authorized catalog');
   return selected;
  }
- async function locate(query,docs,limit=12){
+ async function locate(query,docs,limit=12,relevance){
   termsOf(query);
   validateLimit(limit,30);
   docs=docs??await catalog();
@@ -95,7 +96,7 @@ function createService(deps={}){
   const records=raw?.table?.published_records||raw?.published_records||raw?.table?.records||raw?.records;
   if(!Array.isArray(records))throw Error('Master Table inventory unavailable');
   const [pub,priv={candidates:[],candidates_found:0,unindexed_count:0,stale_count:0,limitations:[]}]=
-   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),30,records)));
+   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),30,records,relevance)));
   const candidates=[...pub.candidates,...priv.candidates].sort((a,b)=>
     b.score-a.score||a.id.localeCompare(b.id));
   const totalFound=pub.candidates_found+priv.candidates_found;
@@ -115,16 +116,18 @@ function createService(deps={}){
     'Discovery examined Public sources. Relevance ranking is lexical and semantic recall is not verified.'])]
   });
  }
- async function retrieve(args,{docs,deadline}={}){
-  const request=validateRequest(args);
+ async function retrieve(args,{docs,deadline,requireRelevance=false}={}){
+  const request=validateRequest(args,MAX_UNIFIED_DOCUMENTS);
+  const relevance=requireRelevance?evidenceRelevance(request.query):undefined;
   docs??=await catalog();
   const selected=scopedDocuments(request.ids,docs);
-  return governed.releasePackage(await assembleCall(request,selected,open,{deadline}));
+  return governed.releasePackage(await assembleCall(request,selected,open,{deadline,maxDocuments:MAX_UNIFIED_DOCUMENTS,
+   ...(relevance?{...MCP_ACQUISITION,relevance}:{})}));
  }
  async function verify(args){
-  const request=validateRequest(args),docs=await catalog();
+  const request=validateRequest(args,MAX_UNIFIED_DOCUMENTS),docs=await catalog();
   const selected=scopedDocuments(request.ids,docs);
-  const p=await assembleCall(request,selected,open);
+  const p=await assembleCall(request,selected,open,{...MCP_ACQUISITION,relevance:evidenceRelevance(request.query)});
   const release=governed.releasePackage(p);
   // Never forward supporting passages or direct source bodies in coverage reports.
   return {governed_mode:'EVIDENCE_ONLY',delivery_status:release.delivery_status,
@@ -136,27 +139,27 @@ function createService(deps={}){
    limitations:release.limitations};
  }
  async function topic(args){
-  termsOf(args?.query);
+  const relevance=evidenceRelevance(args?.query);
   const mode=validateMode(args.mode??undefined);
   const docs=await catalog();
-  const found=await locate(args.query,docs,30);
-  const ids=found.candidates.slice(0,4).map(d=>d.id);
+  const found=await locate(args.query,docs,30,relevance);
+  const ids=found.candidates.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
   if(!ids.length)return governed.releaseTopic({status:'NO_LEXICAL_CANDIDATES',discovery:found,evidence:null});
   const selected=scopedDocuments(ids,docs);
-  const evidence=await assembleCall({query:args.query,mode,ids},selected,open);
-  const omitted=found.candidates_found-ids.length;
+  const evidence=await assembleCall({query:args.query,mode,ids},selected,open,{...MCP_ACQUISITION,relevance,stopAtDeadline:true});
+  const omitted=found.candidates_found-evidence.inspected_source_count;
   return governed.releaseTopic({status:'EVIDENCE_PACKAGE_CREATED',
-   discovery:found,selected_ids:ids,additional_candidates_not_examined:omitted,
+   discovery:found,selected_ids:evidence.request.requested_document_ids,additional_candidates_not_examined:omitted,
    discovery_coverage_status:omitted||found.unindexed_count||found.stale_count?'WARN':'CANDIDATES_EXAMINED',
    evidence,verified_absence:false});
  }
  async function execute(name,args={}){
   if(!governed.allowed(name))throw Error('Operation not available in governed evidence-only mode');
-  if(name==='retrieve_evidence')return retrieve(args);
+  if(name==='retrieve_evidence')return retrieve(args,{requireRelevance:true});
   if(name==='retrieve_topic_evidence')return topic(args);
   if(name==='verify_coverage')return verify(args);
   if(name==='discover_sources'){
-   return locate(args.query,undefined,args.limit);
+   return locate(args.query,undefined,args.limit,evidenceRelevance(args.query));
   }
   if(name==='list_documents'){
    const limit=args.limit===undefined?100:args.limit;

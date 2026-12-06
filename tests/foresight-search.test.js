@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {createScannerService}=require('../api/_scanner_service');
 const {createForesightSearch}=require('../api/_foresight_search');
+const {evidenceRelevance}=require('../api/_content_search');
 
 const theme='Artificial Intelligence';
 const slug='artificial_intelligence';
@@ -12,7 +13,7 @@ const current='foresight_kb/'+slug+'-current.json';
 const replacement='foresight_kb/'+slug+'-replacement.json';
 const registry='foresight_registry/strategic_themes.json';
 const eligible={foresight_context_eligible:true,foresight_signal_status:'active_context',claim_support_status:'supported'};
-function setup(){
+function setup({includeWeakTheme=false}={}){
  const values=new Map();
  function put(pathname,data,uploadedAt){
   const bytes=Buffer.from(JSON.stringify(data));
@@ -25,6 +26,11 @@ function setup(){
  ]};
  put(original,{...record,signals:[{...eligible,title:'Workflow redesign was discontinued'}]},'2026-10-01');
  put(current,record,'2026-11-01');
+ if(includeWeakTheme)put('foresight_kb/health_and_wellbeing.json',{
+  theme:'Health & Wellbeing',theme_slug:'health_and_wellbeing',signals:[
+   {...eligible,title:'Hospital workflow changes',description:'The workflow now tracks front-desk schedules.'}
+  ]
+ },'2026-11-01');
  put(registry,{themes:[{name:theme,description:'Business process augmentation',
   query_seeds:['site:example.test digital copilot adoption']}]},'2026-11-01');
  const reads=[];
@@ -81,4 +87,14 @@ test('An unavailable Scanner store reports limited coverage without throwing int
  }});
  assert.deepEqual(await search.search('workflow redesign',{withEvidence:true}),
   {status:'UNAVAILABLE',matches:[],records:[],incomplete:true});
+});
+
+test('Unified relevance excludes Foresight signals with only weak overlap',async()=>{
+ const fixture=setup({includeWeakTheme:true});
+ const query='What signals show that generative AI is moving from pilots into workflow redesign?';
+ const result=await fixture.search.search(query,{withEvidence:true,relevance:evidenceRelevance(query)});
+ assert.deepEqual(result.matches.map(match=>match.theme),[theme]);
+ const passages=result.records[0].result.evidence.passages;
+ assert.deepEqual(passages.map(p=>p.json_pointer),['/signals/0/title']);
+ assert.deepEqual(passages[0].matched_terms,['pilots','workflow','redesign']);
 });

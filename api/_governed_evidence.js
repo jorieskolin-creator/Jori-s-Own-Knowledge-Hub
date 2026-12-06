@@ -42,9 +42,9 @@ function releasePackage(pack){
   evidence_contract_version:1,retrieval_quality:q,
   evidence:invalid||empty?null:{...pack,retrieval_quality:q},
   limitations:[
-   'Only passages inside a released Evidence Package may support a factual answer. Catalog metadata is discovery context only.',
+   'Use only relevant passages inside a released Evidence Package as support. Report any part of the request the passages cannot answer. Catalog metadata is discovery context only.',
    'PASS and WARN concern retrieval integrity, not factual truth, semantic completeness or evidence sufficiency.',
-   ...(empty?['No supporting passages were released. Do not infer verified absence.']:[]),
+   ...(empty?['No supporting passages were released. Report the evidence gap. Do not infer verified absence.']:[]),
    ...(invalid?['The package failed deterministic release control; all passage text is withheld.']:[])
   ]
  };
@@ -54,7 +54,7 @@ function releaseTopic(report){
   return {governed_mode:'EVIDENCE_ONLY',delivery_policy:POLICY,
    delivery_status:'NO_SOURCE_CANDIDATES',source_text_access:'EVIDENCE_PACKAGES_ONLY',
    discovery:sanitizedDiscovery(report?.discovery),evidence:null,verified_absence:false,
-   limitations:['No source candidates were found. This is not evidence of absence. Specify document IDs or improve source metadata.']};
+   limitations:['No source candidates were found. Report the evidence gap. This does not establish absence.']};
  const released=releasePackage(report.evidence);
  return {
   ...released,discovery:sanitizedDiscovery(report.discovery),selected_ids:report.selected_ids,
