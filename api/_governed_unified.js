@@ -8,7 +8,7 @@ const {validateRequest,validateMode,assembleEvidence,MODES,TIME_BUDGET_MS,hasAcq
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover,validateBasis}=require('./_master_discovery');
 const {readMaster,sourceSignature}=require('./_master_table');
-const {compileTopicParts,interleavePartCandidates}=require('./_topic_parts');
+const {compileTopicParts,interleavePartCandidates,supportsPassage}=require('./_topic_parts');
 const {allocateMultipartEvidence}=require('./_multipart_theme');
 const {elapsedMs,catalogRevision,passSummary,outputSummary}=require('./_retrieval_measurements');
 const governed=require('./_governed_evidence');
@@ -30,6 +30,25 @@ const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme','multipart_ke
 const MAX_TOPIC_CONTRIBUTORS=8;
 const MAX_QUERY_CANDIDATES=30;
 const MAX_MULTIPART_CANDIDATES=60;
+const SHA256=/^[a-f0-9]{64}$/;
+function validateSourceVersions(versions){
+ if(versions===undefined)return;
+ if(!Array.isArray(versions)||!versions.length||versions.length>MAX_UNIFIED_DOCUMENTS)
+  throw new RequestInputError('TOPIC_SOURCE_VERSIONS',`Supply one to ${MAX_UNIFIED_DOCUMENTS} approved source versions.`);
+ const pins=new Map();
+ for(const version of versions){
+  if(!version||typeof version!=='object'||Array.isArray(version)||
+     Object.keys(version).some(key=>!['id','source_signature','original_file_sha256'].includes(key))||
+     typeof version.id!=='string'||!/^(public|private):/.test(version.id)||
+     !permitted(version.id.slice(version.id.indexOf(':')+1))||pins.has(version.id)||
+     typeof version.source_signature!=='string'||!SHA256.test(version.source_signature)||
+     (version.original_file_sha256!==undefined&&
+      (typeof version.original_file_sha256!=='string'||!SHA256.test(version.original_file_sha256))))
+   throw new RequestInputError('TOPIC_SOURCE_VERSION','Each version needs a distinct source ID and a valid approved source signature. An original file SHA-256 may also be supplied.');
+  pins.set(version.id,version);
+ }
+ return pins;
+}
 function validateTopicStrategy(strategy='mixed'){
  if(!TOPIC_STRATEGIES.includes(strategy))
   throw new RequestInputError('TOPIC_SEARCH_STRATEGY',`Topic search strategy must be one of: ${TOPIC_STRATEGIES.join(', ')}.`);
@@ -119,7 +138,7 @@ function createService(deps={}){
   if(selected.some(d=>!d))throw new SourceAccessError('Source ID outside current authorized catalog');
   return selected;
  }
- async function locate(query,docs,limit=12,relevance,{basis,index}={}){
+ async function locate(query,docs,limit=12,relevance,{basis,index,sourceScope}={}){
   termsOf(query);
   validateLimit(limit,MAX_QUERY_CANDIDATES);
   basis=validateBasis(basis);
@@ -130,20 +149,28 @@ function createService(deps={}){
    await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),MAX_QUERY_CANDIDATES,records,relevance,basis)));
   const candidates=[...pub.candidates,...priv.candidates].sort((a,b)=>
     b.score-a.score||a.id.localeCompare(b.id));
-  const totalFound=pub.candidates_found+priv.candidates_found;
+  const pinned=sourceScope?docs.filter(doc=>!candidates.some(candidate=>candidate.id===doc.id)):[];
+  for(const doc of pinned){
+   candidates.push({id:doc.id,title:doc.title,pathname:doc.pathname,source_kind:'approved_master_table',
+    review_status:'Approved',score:0,matching_terms:[],matching_fields:[]});
+  }
+  const totalFound=pub.candidates_found+priv.candidates_found+pinned.length;
   const returned=candidates.slice(0,limit);
   const missing=pub.unindexed_count+priv.unindexed_count;
   const stale=pub.stale_count+priv.stale_count;
   return governed.sanitizedDiscovery({
-   query,scope:scopes.join('+'),discovery_method:'published_approved_sources_only',
+   query,scope:sourceScope??scopes.join('+'),discovery_method:'published_approved_sources_only',
    discovery_basis:basis,
    discovery_complete:false,source_eligibility:'PUBLISHED_APPROVED_ONLY',inventory_documents:docs.length,
    candidates_found:totalFound,candidates_returned:returned.length,
    candidates_truncated:totalFound>limit||pub.candidates_truncated||priv.candidates_truncated,
-   public_candidates:pub.candidates_found,private_candidates:priv.candidates_found,
+   public_candidates:pub.candidates_found+pinned.filter(doc=>doc.access==='public').length,
+   private_candidates:priv.candidates_found+pinned.filter(doc=>doc.access==='private').length,
    unindexed_count:missing,stale_count:stale,
    candidates:returned,
    limitations:[...new Set([...pub.limitations,...priv.limitations,
+    ...(pinned.length?['Explicitly pinned sources with sparse metadata can be examined for matching passages.']:[]),
+    sourceScope?'Discovery was restricted to the requested approved source versions. Relevance ranking is lexical and semantic recall is not verified.':
     scopes.length===2?'Both source collections were examined for discovery. Relevance ranking is lexical and semantic recall is not verified.':
     'Discovery examined Public sources. Relevance ranking is lexical and semantic recall is not verified.'])]
   });
@@ -170,10 +197,10 @@ function createService(deps={}){
    package_truncated:p.package_truncated,verified_absence:false,evidence_sufficiency:'NOT_ASSESSED',
    limitations:release.limitations};
  }
- async function topicPass({query,mode,relevance,index,docs},
+ async function topicPass({query,mode,relevance,index,docs,sourceScope},
   {basis='mixed',exclude=new Set(),deadline=Infinity,uniqueSourceLimit=Infinity}={}){
   const started=performance.now();
-  const discovery=await locate(query,docs,MAX_QUERY_CANDIDATES,relevance,{index,basis});
+  const discovery=await locate(query,docs,MAX_QUERY_CANDIDATES,relevance,{index,basis,sourceScope});
   return acquireTopicCandidates({query,mode,relevance,docs},discovery,{
    exclude,deadline,uniqueSourceLimit,discoveryElapsedMs:elapsedMs(started)
   });
@@ -195,9 +222,11 @@ function createService(deps={}){
   return pass;
  }
  async function multipartTopic(context,parts,deadline,strategy){
-  const {query,docs,index}=context;
+  const {query,docs,index,sourceScope}=context;
   const started=performance.now();
-  const reports=await Promise.all(parts.map(part=>locate(part.query,docs,MAX_QUERY_CANDIDATES,part.relevance,{index,basis:'keyword'})));
+  const reports=await Promise.all(parts.map(part=>locate(part.query,docs,MAX_QUERY_CANDIDATES,part.relevance,{
+   index,basis:'keyword',sourceScope
+  })));
   const pool=interleavePartCandidates(parts,reports);
   const candidates=pool.slice(0,MAX_MULTIPART_CANDIDATES);
   const poolTruncated=reports.some(report=>report.candidates_truncated);
@@ -215,7 +244,7 @@ function createService(deps={}){
   const summary=passSummary(pass,result);
   const inspected=new Set(pass.evidence?.source_coverage.map(source=>source.id));
   const blocked=result.delivery_status==='BLOCKED';
-  const analyzedParts=parts.map(({part_id,query},i)=>{
+  const analyzedParts=parts.map(({part_id,query,evidence_phrases},i)=>{
    const report=reports[i];
    const examined=report.candidates.filter(candidate=>inspected.has(candidate.id)).length;
    const coverage=blocked?undefined:pass.evidence?.part_coverage?.[i];
@@ -227,7 +256,7 @@ function createService(deps={}){
    else if(coverage?.matching_passages_found)status='MATCHES_OMITTED';
    else if(discoveryLimited||summary.time_budget_limited||summary.extraction_complete===false||
       pass.evidence?.source_coverage.some(source=>source.candidate_matches_capped))status='RETRIEVAL_LIMITED';
-   return {part_id,query,status,
+   return {part_id,query,status,...(evidence_phrases?{evidence_phrases}:{}),
     candidates_found:report.candidates_found,ranked_candidates_inspected:examined,
     matching_passages_found:blocked?null:coverage?.matching_passages_found??0,returned_passage_ids:passageIds};
   });
@@ -285,7 +314,7 @@ function createService(deps={}){
     .map(({id,matching_fields,matching_terms})=>({id,matching_fields,matching_terms}))};
   const analyzedParts=trace.parts.map((row,i)=>{
    const relevance=parts[i].relevance;
-   const matchingThemeIds=(supplemental?.passages??[]).filter(p=>relevance.accepts(relevance.matches(p.passage))).map(p=>p.passage_id);
+   const matchingThemeIds=(supplemental?.passages??[]).filter(p=>supportsPassage(relevance,p.passage)).map(p=>p.passage_id);
    const passageIds=themeIsPrimary?matchingThemeIds:keywordResult.evidence?.part_coverage[i].returned_passage_ids??[];
    const themePassageIds=themeEvidence?matchingThemeIds:[];
    let status=row.status;
@@ -299,26 +328,47 @@ function createService(deps={}){
    keyword:passSummary(keywordPass,keywordResult),
    theme_follow_up:followUp,theme:themeSummary,parts:analyzedParts}};
  }
+ async function recheckSourceVersions(pins,docs,result){
+  const current=await approval.readApprovedIndex(masterCall);
+  if(docs.some(doc=>!approval.isApproved(doc,current)||current.get(doc.id).source_signature!==pins.get(doc.id).source_signature))
+   throw new SourceAccessError('A pinned source is no longer approved at the requested version');
+  for(const pack of [result.evidence,result.theme_evidence].filter(Boolean)){
+   if(pack.source_coverage.some(source=>{
+    const pin=pins.get(source.id);
+    return !pin||source.source_signature!==pin.source_signature||
+      (pin.original_file_sha256!==undefined&&pin.original_file_sha256!==source.original_file_sha256);
+   }))throw new SourceAccessError('Evidence did not match the requested source versions');
+  }
+ }
  async function topic(args){
   const started=performance.now();
   const relevance=evidenceRelevance(args?.query);
   const strategy=validateTopicStrategy(args.search_strategy);
   const parts=validateTopicParts(strategy,args.query_parts);
+  const pins=validateSourceVersions(args.source_versions);
   const mode=validateMode(args.mode??(strategy==='mixed'?'focused':'comprehensive'));
   const catalogStarted=performance.now();
-  const index=await approval.readApprovedIndex(masterCall);
-  const docs=await catalog(index);
-  const revision=catalogRevision(scopes.join('+'),docs,index);
+  let index=await approval.readApprovedIndex(masterCall);
+  let docs=await catalog(index),sourceScope;
+  if(pins){
+   docs=scopedDocuments([...pins.keys()],docs);
+   if(docs.some(doc=>index.get(doc.id).source_signature!==pins.get(doc.id).source_signature))
+    throw new SourceAccessError('A requested source version is outside the approved catalog');
+   index=new Map(docs.map(doc=>[doc.id,index.get(doc.id)]));
+   sourceScope=scopes.filter(scope=>docs.some(doc=>doc.access===scope)).join('+');
+  }
+  const revision=catalogRevision(sourceScope??scopes.join('+'),docs,index);
   const catalogElapsed=elapsedMs(catalogStarted);
-  const context={query:args.query,mode,relevance,index,docs};
+  const context={query:args.query,mode,relevance,index,docs,sourceScope};
   const deadline=Date.now()+TIME_BUDGET_MS;
   let result;
   if(strategy==='mixed'){
-   const pass=await topicPass(context);
+   const pass=await topicPass(context,pins?{uniqueSourceLimit:MAX_UNIFIED_DOCUMENTS}:{});
    const released=releaseTopicPass(pass);
    result={...released,search_trace:{strategy,mixed:passSummary(pass,released)}};
   }else if(parts)result=await multipartTopic(context,parts,deadline,strategy);
   else result=await keywordThenTheme(context,deadline);
+  if(pins)await recheckSourceVersions(pins,docs,result);
   return {...result,search_trace:{...result.search_trace,measurement:{
    version:1,catalog_revision:revision,catalog_documents:docs.length,
    catalog_elapsed_ms:catalogElapsed,hub_elapsed_ms:elapsedMs(started),packaging_mode:mode,
@@ -389,10 +439,11 @@ function createService(deps={}){
   }
   if(name==='get_document_metadata'){
    const result=scopedDocuments([args.id],await catalog())[0];
-   return governed.catalogEntry(result);
+   return {...governed.catalogEntry(result),source_signature:sourceSignature(result)};
   }
   throw Error('Unknown operation');
  }
  return {execute,catalog,locate,retrieve,topic,verify,open,scopedDocuments};
 }
-module.exports={createService,permitted,metadata,CATS,SCOPES,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy,validateTopicParts};
+module.exports={createService,permitted,metadata,CATS,SCOPES,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,
+ validateTopicStrategy,validateTopicParts,validateSourceVersions};

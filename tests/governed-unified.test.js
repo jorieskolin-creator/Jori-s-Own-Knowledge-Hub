@@ -14,6 +14,7 @@ const oldGoverned=require('../api/mcp-governed-private');
 const {releasePackage}=require('../api/_governed_evidence');
 const {createService,metadata}=require('../api/_governed_unified');
 const {sourceSignature,entryFromDoc}=require('../api/_master_table');
+const {SourceAccessError}=require('../api/_request_errors');
 const publicStore=process.env.PUBLIC_BLOB_STORE_ID||process.env.BLOB_STORE_ID||'store_6mg9Vu2ypJJMAwV3';
 const privateStore=process.env.PRIVATE_BLOB_STORE_ID||'store_YAAwH6FewcrImhA1';
 const path='02-frameworks/governance.html';
@@ -39,6 +40,7 @@ function harness(config={}){
   get:async(p,{access,storeId})=>{
    assert.equal(p,path);
    assert.equal(storeId,access==='public'?publicStore:privateStore);
+   config.onOpen?.(access);
    return fixture(access);
   },
   readMaster:async()=>{
@@ -94,6 +96,43 @@ test('Unified inventory lists both stores, preserving access and unique source i
  const metadata=await h.execute('get_document_metadata',{id:privateId});
  assert.equal(metadata.access,'private');
  assert.equal(metadata.id,privateId);
+ assert.equal(metadata.source_signature,sourceSignature(metadata));
+});
+test('Pinned versions restrict discovery and release to the approved source and its original bytes',async()=>{
+ const opened=[];
+ const service=harness({onOpen:access=>opened.push(access)});
+ const fn=handler.createHandler({service,foresight:{search:async()=>assert.fail('Pinned search must exclude Foresight')}});
+ const pin={id:publicId,source_signature:sourceSignature(metadata(blob('public'),'public')),
+  original_file_sha256:createHash('sha256').update(sources.public).digest('hex')};
+ const invoke=async source_versions=>(await rpc(fn,'tools/call',{name:'retrieve_topic_evidence',
+  arguments:{query:'platform ownership',source_versions}},bearer(OAuth.UNIFIED_RESOURCE))).body.result;
+ const result=await invoke([pin]);
+ assert.equal(result.isError,false);
+ const value=result.structuredContent;
+ assert.equal(value.discovery.scope,'public');
+ assert.equal(value.discovery.inventory_documents,1);
+ assert.deepEqual(value.discovery.candidates.map(c=>c.id),[publicId]);
+ assert.ok(value.evidence.passages.length);
+ assert.ok(value.evidence.passages.every(p=>p.id===publicId&&p.source_sha256===pin.original_file_sha256));
+ assert.equal(value.foresight,undefined);
+ assert.deepEqual(opened,['public']);
+ const stale=await invoke([{...pin,source_signature:'0'.repeat(64)}]);
+ assert.equal(stale.isError,true);
+ assert.equal(stale.structuredContent,undefined);
+ assert.deepEqual(opened,['public']);
+ const wrongBytes=await invoke([{...pin,original_file_sha256:'0'.repeat(64)}]);
+ assert.equal(wrongBytes.isError,true);
+ assert.equal(wrongBytes.structuredContent,undefined);
+ assert.deepEqual(opened,['public','public']);
+ assert.equal((await invoke([pin,pin])).structuredContent.reason,'TOPIC_SOURCE_VERSION');
+});
+
+test('A pinned version withdrawn after its read cannot be released',async()=>{
+ const record={...entryFromDoc(metadata(blob('public'),'public')),review_status:'Approved'};
+ const records=[record];
+ const service=harness({records,onOpen:()=>{records[0]={...record,review_status:'Obsolete'};}});
+ await assert.rejects(service.topic({query:'platform ownership',
+  source_versions:[{id:publicId,source_signature:record.source_signature}]}),SourceAccessError);
 });
 test('Explicit mixed-scope evidence is packaged together and passes integrity checks',async()=>{
  const result=await harness().retrieve({query:'governance',ids:[publicId,privateId],mode:'comparative'});
@@ -492,6 +531,30 @@ const rightsDoc={slug:'ownership',key_terms:['decision rights'],
  text:'<p>Decision rights moved from a central board to service owners.</p>'};
 const licensingDoc={slug:'contract-results',themes:['licensing cost'],
  text:'<p>Licensing cost decreased after the pilot contracts were consolidated.</p>'};
+test('Incidental keyword overlap leaves a gap for one theme search with the same passage requirement',async()=>{
+ const opened=[];
+ const request={...themeSearch,query_parts:['decision rights',
+  {query:'measured outcomes',evidence_phrases:['review time fell','completed requests doubled']}]};
+ const service=topicFixture([
+  rightsDoc,
+  {slug:'assessment-spend',key_terms:['measured outcomes'],
+   text:'<h1>Review time fell</h1><p>Measured outcomes described a budget for reviewing future spend.</p>'},
+  {slug:'future-ideas',themes:['measured outcomes'],text:'<p>Measured outcomes should be considered when budgeting.</p>'},
+  {slug:'operating-results',themes:['measured outcomes'],
+   text:'<p>Measured outcomes showed that review time fell after reassignment.</p>'}
+ ],path=>opened.push(path));
+ const result=await service.topic(request);
+ assert.equal(result.search_trace.parts[1].keyword_status,'NO_MATCHING_PASSAGES');
+ assert.equal(result.search_trace.theme.part_id,'P2');
+ assert.equal(result.search_trace.theme_follow_up,'ADDED');
+ assert.equal(result.search_trace.parts[1].status,'MATCHING_PASSAGES');
+ assert.deepEqual(result.theme_evidence.passages.map(p=>p.id),['public:02-frameworks/operating-results.html']);
+ assert.equal(new Set(opened).size,4);
+ const modified=structuredClone(result.evidence);
+ modified.part_coverage[0].evidence_phrases=['review time fell'];
+ assert.ok(releasePackage(modified).retrieval_quality.blocking_reasons.includes('INVALID_PART_COVERAGE'));
+});
+
 test('Multipart theme follow-up targets only the first gap and preserves keyword coverage at the source cap',async()=>{
  const entries=[
   ...Array.from({length:7},(_,i)=>({...rightsDoc,slug:'ownership-'+i,

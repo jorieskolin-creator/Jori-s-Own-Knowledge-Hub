@@ -4,7 +4,7 @@ const {pdfSegments,htmlSegments,searchSegments,termsOf,MAX_DOCUMENTS}=require('.
 const {evaluateRetrieval,passageHash}=require('./_quality_gate');
 const {RequestInputError,EvidenceLimitError}=require('./_request_errors');
 const {scannerJsonSegments}=require('./_scanner_json');
-const {partRelevance}=require('./_topic_parts');
+const {partRelevance,supportsPassage}=require('./_topic_parts');
 const MODES=Object.freeze({
  focused:{max_passages:6,per_source:3,max_characters:10000,context:300},
  comparative:{max_passages:10,per_source:4,max_characters:18000,context:400},
@@ -62,7 +62,7 @@ function pick(ranked,config,budget,relevance,maxSources=Infinity){
   const text=match.passage.slice(0,budget);
   if(text.length<100&&match.passage.length>=100)break;
   const matched_terms=relevance?relevance.matches(text):match.matched_terms;
-  if(relevance&&!relevance.accepts(matched_terms))continue;
+  if(relevance&&!supportsPassage(relevance,text,matched_terms))continue;
   selected.push({...match,matched_terms,passage:text,end:match.start+text.length,
     passage_truncated:match.passage.length>text.length||!match.context_complete});
   budget-=text.length;
@@ -75,7 +75,7 @@ function pick(ranked,config,budget,relevance,maxSources=Infinity){
 function prioritizeParts(ranked,parts,relevance){
  const firstByPart=new Map();
  for(const match of ranked){
-  for(const part of relevance.matchedParts(match.matched_terms)){
+  for(const part of relevance.matchedParts(match.passage,match.matched_terms)){
    if(!firstByPart.has(part))firstByPart.set(part,match);
   }
   if(firstByPart.size===parts.length)break;
@@ -113,7 +113,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
    for(const m of searches.flatMap(search=>search.matches)){
     const expanded=expand(m,index.segments,config.context);
     const matched_terms=relevance?relevance.matches(expanded.passage):m.matched_terms;
-    if(relevance&&!relevance.accepts(matched_terms))continue;
+    if(relevance&&!supportsPassage(relevance,expanded.passage,matched_terms))continue;
     const segment=index.segments.find(s=>s.page===m.page&&s.section===m.section&&s.start<=m.start&&s.end>=m.end);
     const locator=parts?[m.page,m.section,expanded.start,expanded.end].join('|'):admitted.size;
     const prior=admitted.get(locator);
@@ -180,6 +180,8 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  if(incomplete)limitations.push('One or more documents or pages could not be fully examined.');
  if(attempted<docs.length)limitations.push('The time budget limited the number of candidates selected for examination.');
  if(relevance)limitations.push('Only passages with enough whole-word overlap with the query were admitted. Use only those passages as support. If they do not answer the question, report the gap.');
+ if(relevance?.acceptsPassage||parts?.some(part=>part.evidence_phrases))
+  limitations.push('Where evidence phrases were supplied, a passage must contain at least one of them to match that query part. This check does not establish that the passage answers the question.');
  if(duplicateSources)limitations.push('Content with the same original file hash is represented by one copy.');
  if(seed.length>uniqueSourceLimit)limitations.push('The contributing document limit excluded additional matching sources.');
  if(omitted)limitations.push('Additional matching passages were withheld by package limits.');
@@ -207,13 +209,15 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  };
  if(parts){
   const rows=new Map(parts.map(part=>[part,{
-   part_id:part.part_id,query:part.query,matching_passages_found:0,returned_passage_ids:[]
+   part_id:part.part_id,query:part.query,
+   ...(part.evidence_phrases?{evidence_phrases:part.evidence_phrases}:{}),
+   matching_passages_found:0,returned_passage_ids:[]
   }]));
   for(const match of candidates){
-   for(const part of relevance.matchedParts(match.matched_terms))rows.get(part).matching_passages_found++;
+   for(const part of relevance.matchedParts(match.passage,match.matched_terms))rows.get(part).matching_passages_found++;
   }
   for(const passage of result.passages){
-   for(const part of relevance.matchedParts(passage.matched_terms))rows.get(part).returned_passage_ids.push(passage.passage_id);
+   for(const part of relevance.matchedParts(passage.passage,passage.matched_terms))rows.get(part).returned_passage_ids.push(passage.passage_id);
   }
   result.part_coverage=[...rows.values()];
  }

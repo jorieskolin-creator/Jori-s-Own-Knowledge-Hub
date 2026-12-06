@@ -1,8 +1,9 @@
 'use strict';
 // Unified, OAuth-scoped, evidence-only MCP. No full-document operations exist here.
 const OAuth=require('./_oauth');
-const {createService,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy,validateTopicParts}=require('./_governed_unified');
-const {MAX_TOPIC_PARTS}=require('./_topic_parts');
+const {createService,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,
+ validateTopicStrategy,validateTopicParts,validateSourceVersions}=require('./_governed_unified');
+const {MAX_TOPIC_PARTS,MAX_EVIDENCE_PHRASES,MAX_EVIDENCE_PHRASE_LENGTH}=require('./_topic_parts');
 const governed=require('./_governed_evidence');
 const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_UNIFIED_DOCUMENTS,evidenceRelevance}=require('./_content_search');
 const {MODES,validateMode}=require('./_evidence_package');
@@ -18,6 +19,15 @@ const QUERY_GUIDANCE=`Use a concise query of 2–${MAX_QUERY_LENGTH} characters 
 const QUERY={type:'string',minLength:2,maxLength:MAX_QUERY_LENGTH,description:QUERY_GUIDANCE};
 const IDS={type:'array',items:ID,minItems:1,maxItems:MAX_UNIFIED_DOCUMENTS,uniqueItems:true};
 const MODE={type:'string',enum:Object.keys(MODES)};
+const SHA256={type:'string',pattern:'^[a-f0-9]{64}$'};
+const STRUCTURED_PART={type:'object',additionalProperties:false,required:['query','evidence_phrases'],
+ properties:{query:QUERY,evidence_phrases:{type:'array',minItems:1,maxItems:MAX_EVIDENCE_PHRASES,uniqueItems:true,
+  items:{type:'string',minLength:3,maxLength:MAX_EVIDENCE_PHRASE_LENGTH},
+  description:'List alternative phrases identifying the evidence this part needs. A passage must contain at least one, in addition to its query-term overlap.'}}};
+const SOURCE_VERSIONS={type:'array',minItems:1,maxItems:MAX_UNIFIED_DOCUMENTS,uniqueItems:true,
+ description:'Restrict discovery and evidence to these exact Approved Hub sources. Get the source signature from get_document_metadata. Supply the original file SHA-256 if known. Omit for unrestricted governed discovery. Scanner Foresight is excluded when pins are supplied.',
+ items:{type:'object',additionalProperties:false,required:['id','source_signature'],
+  properties:{id:ID,source_signature:SHA256,original_file_sha256:SHA256}}};
 const SUPPORT_GUIDANCE=' Use only relevant released passages as evidence. If they cannot support an answer, report the gap without guessing.';
 function tool(name,description,properties={},required=[]){
  return {name,description,inputSchema:{type:'object',properties,required,additionalProperties:false},
@@ -28,7 +38,7 @@ const TOOLS=[
   {category:{type:'string'},subfolder:{type:'string'},limit:{type:'integer',minimum:1,maximum:100}}),
  tool('search_documents','Search metadata for Approved documents only; metadata is not evidence.',
   {query:{type:'string',minLength:1,maxLength:MAX_QUERY_LENGTH},limit:{type:'integer',minimum:1,maximum:50}},['query']),
- tool('get_document_metadata','Retrieve metadata for an Approved Public or Private source ID only; never returns its document body.',
+ tool('get_document_metadata','Retrieve metadata and the current approved source signature for an Approved Public or Private source ID.',
   {id:ID},['id']),
  tool('discover_sources','Rank Approved Hub documents and report matching Scanner Foresight signals separately. '+QUERY_GUIDANCE,
   {query:QUERY,limit:{type:'integer',minimum:1,maximum:30},
@@ -38,8 +48,9 @@ const TOOLS=[
  tool('retrieve_topic_evidence',`Examine up to ${MAX_UNIFIED_DOCUMENTS} eligible, matching Approved Hub documents per pass. Scanner Foresight evidence is returned separately in foresight.evidence_packages. Follow the reported Tier 1 source precedence. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
   {query:QUERY,mode:MODE,search_strategy:{type:'string',enum:TOPIC_STRATEGIES,
    description:`Use keyword_then_theme for one focused query. Use multipart_keyword to measure keyword coverage of supplied parts, or multipart_keyword_then_theme to also search themes once for the first eligible lexical gap. Cite released passages in evidence and, when present, theme_evidence. Passage IDs are local to each package. At most ${MAX_TOPIC_CONTRIBUTORS} distinct Hub documents contribute across both packages. Omit for mixed discovery.`},
-   query_parts:{type:'array',minItems:2,maxItems:MAX_TOPIC_PARTS,uniqueItems:true,items:QUERY,
-    description:'For a multipart strategy, provide a compact query for each material part in priority order. Carry relevant constraints into each part. Coverage is lexical.'}},['query']),
+   query_parts:{type:'array',minItems:2,maxItems:MAX_TOPIC_PARTS,uniqueItems:true,items:{oneOf:[QUERY,STRUCTURED_PART]},
+    description:'For a multipart strategy, give each material part in priority order. Use evidence_phrases for the kind of support needed, such as a measured result or a specific safeguard. A string-only part uses lexical coverage.'},
+   source_versions:SOURCE_VERSIONS},['query']),
  tool('verify_coverage',`Recheck deterministic integrity for 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private sources and return coverage diagnostics. `+QUERY_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
  tool('retrieve_scanner_evidence','Retrieve processed Scanner company or foresight records as governed evidence. Company requires an exact company name. Foresight requires the theme slug. Foresight is general context, not company-specific evidence. '+QUERY_GUIDANCE,
@@ -94,7 +105,8 @@ async function handleUnified(req,res,{service,scanner,foresight}){
     validateMode(args.mode);
     const strategy=validateTopicStrategy(args.search_strategy);
     validateTopicParts(strategy,args.query_parts);
-    [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true,relevance})]);
+    if(validateSourceVersions(args.source_versions))hub=await service.execute(name,args);
+    else [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true,relevance})]);
    }else{
     hub=await service.execute(name,args);
     signals=await foresight.search(args.query,{relevance});
