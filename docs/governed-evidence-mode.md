@@ -106,3 +106,9 @@ There is **no normal MCP bypass** for Draft, Obsolete or unindexed files, even i
 **Operational order:** prepare the document metadata using administrative workflows; set each intended source to **Approved**; select **Save & approve Master Table**; connect an MCP consumer. Saving a single record only stages changes and does not grant evidence eligibility. Until that publication, the last published approval snapshot remains in force.
 
 For initial Master Table population, source files can be handled in the web/document-administration workflow without enabling them as AI evidence sources. The existing general-purpose MCP connection no longer reads Draft/Obsolete sources for preparatory summaries. A separate authenticated authoring connector would be a future optional capability rather than an exception to the normal evidence contract.
+
+## Local retrieval budget replay
+
+Run `npm run --silent calibrate:retrieval` to produce a JSON report from a fixed, synthetic HTML and PDF catalog. Each reference is tagged with its query part, approved source signature, original file SHA-256, and expected page or section. The report records the released passage ID and hash when a reference matches.
+
+The replay holds the catalog and Comprehensive packaging constant. It compares 12, 24, and 36 reads at 45 seconds, 24, 45, and 90 seconds at 24 reads, and candidate pools of 30, 60, and 90 at 36 reads. Each acquisition batch uses the existing approval and release checks and reads at most 12 documents. The measurement is reference recovery within those governed batches. Live timing, downstream answer coverage, and Golden Standard procedure verification are separate checks.
