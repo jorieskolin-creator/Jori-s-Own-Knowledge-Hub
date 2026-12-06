@@ -2,7 +2,7 @@
 // Read-only, deterministic evidence packaging. This is retrieval, not factual verification.
 const {pdfSegments,htmlSegments,searchSegments,termsOf,MAX_DOCUMENTS}=require('./_content_search');
 const {evaluateRetrieval,passageHash}=require('./_quality_gate');
-const {RequestInputError}=require('./_request_errors');
+const {RequestInputError,EvidenceLimitError}=require('./_request_errors');
 const {scannerJsonSegments}=require('./_scanner_json');
 const {partRelevance}=require('./_topic_parts');
 const MODES=Object.freeze({
@@ -96,13 +96,17 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  deadline=Math.min(deadline,Date.now()+TIME_BUDGET_MS);
  async function inspect(doc,i){
   if(!hasAcquisitionTime(deadline)){
-   return {failure:{id:doc.id,reason:'Time budget exhausted before examination'}};
+   return {failure:{id:doc.id,code:'ACQUISITION_TIME_LIMIT',reason:'Time budget exhausted before examination'}};
   }
+  const abortSignal=AbortSignal.timeout(Math.max(1,deadline-Date.now()));
+  let stage='SOURCE_READ_FAILED';
   try{
-   const file=await openFile(doc,{abortSignal:AbortSignal.timeout(Math.max(1,deadline-Date.now()))});
+   const file=await openFile(doc,{abortSignal});
    if(!file||!file.stream)throw Error('Blob unavailable');
+   stage='EXTRACTION_FAILED';
    const index=doc.scanner_kind?await scannerJsonSegments(file,doc.scanner_kind,doc.scanner_slug,doc.scanner_signal_indexes):
     doc.mime_type==='application/pdf'?await pdfSegments(file,deadline-Date.now()):await htmlSegments(file);
+   stage='INDEXING_FAILED';
    const coverage=index.coverage;
    const searches=searchQueries.map(query=>searchSegments(index.segments,query,1000));
    const admitted=new Map();
@@ -132,8 +136,9 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
     candidate_matches_capped:searches.some(search=>search.results_truncated),
     limitations:coverage.limitations||[]};
    return {source,admitted:[...admitted.values()]};
-  }catch(_e){
-   return {failure:{id:doc.id,reason:'Extraction or indexing failed within the supported limits'}};
+  }catch(error){
+   const code=abortSignal.aborted?'ACQUISITION_TIME_LIMIT':error instanceof EvidenceLimitError?error.code:stage;
+   return {failure:{id:doc.id,code,reason:'Extraction or indexing failed within the supported limits'}};
   }
  }
  let attempted=0;

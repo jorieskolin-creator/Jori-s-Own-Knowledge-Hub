@@ -10,4 +10,11 @@ class RequestInputError extends RangeError {
 
 class SourceAccessError extends Error {}
 
-module.exports={RequestInputError,SourceAccessError};
+class EvidenceLimitError extends RangeError {
+ constructor(code,message){
+  super(message);
+  this.code=code;
+ }
+}
+
+module.exports={RequestInputError,SourceAccessError,EvidenceLimitError};

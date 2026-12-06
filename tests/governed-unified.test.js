@@ -3,6 +3,7 @@ const test=require('node:test');
 const assert=require('node:assert/strict');
 const {ReadableStream}=require('node:stream/web');
 const {createHash}=require('node:crypto');
+const {PDFDocument}=require('pdf-lib');
 process.env.SESSION_SECRET='test-unified-governed-evidence-'.repeat(3);
 const OAuth=require('../api/_oauth');
 const handler=require('../api/mcp-governed-unified');
@@ -52,8 +53,8 @@ function harness(config={}){
  });
 }
 function topicFixture(entries,onOpen=()=>{}){
- const collection=entries.map(({slug,text,key_terms=[],themes=[]})=>{
-  const blob={pathname:'02-frameworks/'+slug+'.html',size:Buffer.byteLength(text),uploadedAt:'2026-11-12T09:00:00Z'};
+ const collection=entries.map(({slug,text,key_terms=[],themes=[],format='html',size=Buffer.byteLength(text)})=>{
+  const blob={pathname:'02-frameworks/'+slug+'.'+format,size,uploadedAt:'2026-11-12T09:00:00Z'};
   const row={...entryFromDoc(metadata(blob,'public')),review_status:'Approved',key_terms,themes};
   return {blob,text,row};
  });
@@ -584,6 +585,55 @@ test('A blocked theme acquisition keeps the previously supported keyword parts',
  assert.ok(releasePackage(result.evidence).evidence);
 });
 
+test('Calibration identifies the scoped published catalogue across packaging modes',async()=>{
+ const pub={...entryFromDoc(metadata(blob('public'),'public')),review_status:'Approved'};
+ const priv={...entryFromDoc(metadata(blob('private'),'private')),review_status:'Approved'};
+ const records=[pub,priv],working=[...records];
+ const service=harness({records,working,publicOnly:true});
+ const focused=await service.topic({query:'governance',mode:'focused'});
+ records[1]={...priv,summary:'Private revision marker'};
+ working[0]={...pub,summary:'Unpublished revision marker'};
+ const comprehensive=await service.topic({query:'governance',mode:'comprehensive'});
+ const first=focused.search_trace.measurement,last=comprehensive.search_trace.measurement;
+ assert.match(first.catalog_revision,/^[a-f0-9]{64}$/);
+ assert.equal(first.catalog_revision,last.catalog_revision);
+ assert.equal(last.catalog_documents,1);
+ assert.equal(first.limits.output_passages,6);
+ assert.equal(last.limits.output_passages,16);
+ assert.equal(last.output.released_passages,comprehensive.evidence.passages_returned);
+ for(const duration of [last.catalog_elapsed_ms,last.hub_elapsed_ms,comprehensive.search_trace.mixed.discovery_elapsed_ms,
+  comprehensive.search_trace.mixed.acquisition_elapsed_ms])assert.ok(Number.isInteger(duration)&&duration>=0);
+ assert.doesNotMatch(JSON.stringify(last),/Private revision marker|Unpublished revision marker/);
+ records[0]={...pub,summary:'New published release'};
+ const changed=await service.topic({query:'governance'});
+ assert.notEqual(changed.search_trace.measurement.catalog_revision,last.catalog_revision);
+});
+
+test('Calibration separates file limits, source read failures and OCR-required pages',async()=>{
+ const blocked=await topicFixture([
+  {...rightsDoc,slug:'large',size:6*1024*1024+1},
+  {...rightsDoc,slug:'missing'}
+ ],path=>{
+  if(path.endsWith('/missing.html'))throw Error('Storage details must stay internal');
+ }).topic({query:'decision rights'});
+ assert.equal(blocked.delivery_status,'BLOCKED');
+ assert.deepEqual(blocked.search_trace.mixed.acquisition_failures,{DOCUMENT_SIZE_LIMIT:1,SOURCE_READ_FAILED:1});
+ assert.equal(blocked.search_trace.mixed.matching_passages_found,null);
+ assert.equal(blocked.search_trace.measurement.output.released_passages,0);
+ assert.doesNotMatch(JSON.stringify(blocked),/Storage details must stay internal/);
+
+ const pdf=await PDFDocument.create();
+ pdf.addPage().drawText('Decision rights moved to service owners.');
+ pdf.addPage();
+ const entry={...rightsDoc,format:'pdf',text:Buffer.from(await pdf.save())};
+ const readable=await topicFixture([entry]).topic({query:'decision rights'});
+ assert.equal(readable.delivery_status,'RELEASED_WITH_WARNINGS');
+ assert.equal(readable.search_trace.mixed.pdf_pages_examined,2);
+ assert.equal(readable.search_trace.mixed.pdf_pages_requiring_ocr,1);
+ assert.equal(readable.search_trace.mixed.extraction_complete,false);
+ assert.equal(readable.search_trace.mixed.time_budget_limited,false);
+});
+
 test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{
  const collection=Array.from({length:14},(_,i)=>{
   const access=i%2?'private':'public';
@@ -615,6 +665,9 @@ test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and 
  assert.ok(!opened.includes(collection[13].row.id));
  assert.equal(result.evidence.inspected_source_count,12);
  assert.equal(result.evidence.passages_returned,11);
+ assert.equal(result.search_trace.mixed.ranked_candidates_not_selected,1);
+ assert.equal(result.search_trace.measurement.output.contributing_documents,11);
+ assert.equal(result.search_trace.measurement.output.distinct_original_files,1);
  assert.ok(result.evidence.passages.every(p=>p.matched_terms.length>=3&&!p.passage.includes('kitchen')));
  const explicit=await service.execute('retrieve_evidence',{query,ids:result.selected_ids,mode:'comprehensive'});
  assert.equal(explicit.evidence.inspected_source_count,12);

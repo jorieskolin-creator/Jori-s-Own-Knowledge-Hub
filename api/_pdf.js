@@ -1,6 +1,7 @@
 'use strict';
 const {Readable}=require('node:stream');
 const {createHash}=require('node:crypto');
+const {EvidenceLimitError}=require('./_request_errors');
 const MAX_BYTES=8*1024*1024;
 const MAX_CHARS=45000;
 const MAX_PAGES=10;
@@ -14,12 +15,12 @@ function pageRange(options={}){
  return {start,end};
 }
 async function toBuffer(file){
- if(Number.isFinite(file.size)&&file.size>MAX_BYTES)throw new RangeError('Document exceeds 8 MB retrieval limit');
+ if(Number.isFinite(file.size)&&file.size>MAX_BYTES)throw new EvidenceLimitError('DOCUMENT_SIZE_LIMIT','Document exceeds 8 MB retrieval limit');
  const chunks=[];let total=0;
  try{
   for await(const part of Readable.fromWeb(file.stream)){
    total+=part.byteLength;
-   if(total>MAX_BYTES)throw new RangeError('Document exceeds 8 MB retrieval limit');
+   if(total>MAX_BYTES)throw new EvidenceLimitError('DOCUMENT_SIZE_LIMIT','Document exceeds 8 MB retrieval limit');
    chunks.push(part);
   }
  }catch(error){await file.stream.cancel?.().catch(()=>{});throw error}
@@ -39,7 +40,7 @@ async function pdfText(file,options={}){
   let done=false;
   const requestedTimeout=Number.isFinite(options.timeout_ms)?Math.floor(options.timeout_ms):PARSE_TIMEOUT_MS;
   const timeoutMs=Math.max(1000,Math.min(PARSE_TIMEOUT_MS,requestedTimeout));
-  const timeout=setTimeout(()=>finish(new Error('PDF extraction time limit exceeded')),timeoutMs);
+  const timeout=setTimeout(()=>finish(new EvidenceLimitError('EXTRACTION_TIME_LIMIT','PDF extraction time limit exceeded')),timeoutMs);
   function finish(error,value){
    if(done)return;
    done=true;clearTimeout(timeout);

@@ -105,6 +105,17 @@
           "id": {
             "type": "string"
           },
+          "code": {
+            "enum": [
+              "ACQUISITION_TIME_LIMIT",
+              "DOCUMENT_SIZE_LIMIT",
+              "EXTRACTION_TIME_LIMIT",
+              "EXTRACTION_STRUCTURE_LIMIT",
+              "SOURCE_READ_FAILED",
+              "EXTRACTION_FAILED",
+              "INDEXING_FAILED"
+            ]
+          },
           "reason": {
             "type": "string"
           }
