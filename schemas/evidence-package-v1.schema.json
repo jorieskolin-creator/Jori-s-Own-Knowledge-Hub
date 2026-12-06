@@ -117,6 +117,27 @@
         "$ref": "#/$defs/passage"
       }
     },
+    "part_coverage": {
+      "description": "Lexical coverage of the supplied query parts and references to passages in this package.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["part_id", "query", "matching_passages_found", "returned_passage_ids"],
+        "properties": {
+          "part_id": {"type": "string", "pattern": "^P[1-8]$"},
+          "query": {"type": "string", "minLength": 2, "maxLength": 200},
+          "matching_passages_found": {"type": "integer", "minimum": 0},
+          "returned_passage_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"type": "string", "pattern": "^E[0-9]{3,}$"}
+          }
+        }
+      }
+    },
     "matching_segments_found": {
       "type": "integer",
       "minimum": 0

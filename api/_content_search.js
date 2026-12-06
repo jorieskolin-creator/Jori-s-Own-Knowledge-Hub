@@ -22,6 +22,10 @@ function termsOf(query){
   throw new RequestInputError('QUERY_TOO_MANY_TERMS',`Query exceeds ${MAX_QUERY_TERMS} distinct searchable terms. Shorten it to the key search terms.`);
  return terms;
 }
+function matchWholeWords(text,terms){
+ const present=new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]);
+ return terms.filter(word=>present.has(word));
+}
 function evidenceRelevance(query){
  termsOf(query);
  const topic=query.replace(/^\s*(?:what|which) signals show(?: that)?\s+/iu,'');
@@ -30,10 +34,7 @@ function evidenceRelevance(query){
  const minimum=terms.length>=5?3:Math.min(2,terms.length);
  return {
   terms,
-  matches(text){
-   const present=new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[]);
-   return terms.filter(word=>present.has(word));
-  },
+  matches:text=>matchWholeWords(text,terms),
   accepts(hits){return minimum>0&&hits.length>=minimum;}
  };
 }
@@ -134,4 +135,4 @@ async function searchFile(file,mime,query,limit,timeoutMs){
  const index=mime==='application/pdf'?await pdfSegments(file,timeoutMs):await htmlSegments(file);
  return {...searchSegments(index.segments,query,limit),coverage:index.coverage};
 }
-module.exports={searchFile,searchSegments,pdfSegments,htmlSegments,termsOf,evidenceRelevance,windows,MAX_RESULTS,MAX_DOCUMENTS,MAX_UNIFIED_DOCUMENTS,MAX_QUERY_LENGTH,MAX_QUERY_TERMS};
+module.exports={searchFile,searchSegments,pdfSegments,htmlSegments,termsOf,matchWholeWords,evidenceRelevance,windows,MAX_RESULTS,MAX_DOCUMENTS,MAX_UNIFIED_DOCUMENTS,MAX_QUERY_LENGTH,MAX_QUERY_TERMS};
