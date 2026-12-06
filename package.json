@@ -3,7 +3,8 @@
   "version": "1.1.0",
   "private": true,
   "scripts": {
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "calibrate:retrieval": "node scripts/replay-retrieval-budgets.js"
   },
   "dependencies": {
     "@vercel/blob": "^2.3.0",
