@@ -5,6 +5,7 @@ const {createService}=require('./_governed_unified');
 const governed=require('./_governed_evidence');
 const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_UNIFIED_DOCUMENTS,evidenceRelevance}=require('./_content_search');
 const {MODES,validateMode}=require('./_evidence_package');
+const {DISCOVERY_BASES}=require('./_master_discovery');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {createScannerService}=require('./_scanner_service');
 const {foresightSearch,PRECEDENCE}=require('./_foresight_search');
@@ -29,7 +30,8 @@ const TOOLS=[
  tool('get_document_metadata','Retrieve metadata for an Approved Public or Private source ID only; never returns its document body.',
   {id:ID},['id']),
  tool('discover_sources','Rank Approved Hub documents and report matching Scanner Foresight signals separately. '+QUERY_GUIDANCE,
-  {query:QUERY,limit:{type:'integer',minimum:1,maximum:30}},['query']),
+  {query:QUERY,limit:{type:'integer',minimum:1,maximum:30},
+   basis:{type:'string',enum:DISCOVERY_BASES,description:'Hub metadata matching: mixed (default), keyword (title, key terms and summary), or theme (published themes only). Results are discovery hints.'}},['query']),
  tool('retrieve_evidence',`Acquire bounded Evidence Packages from 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private IDs. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
  tool('retrieve_topic_evidence',`Examine up to ${MAX_UNIFIED_DOCUMENTS} eligible, matching Approved Hub documents. Scanner Foresight evidence is returned separately in foresight.evidence_packages. Follow the reported Tier 1 source precedence. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,

@@ -28,7 +28,9 @@ const blob=scope=>({pathname:path,size:Buffer.byteLength(sources[scope]),uploade
  url:'https://raw-public.example.invalid/should-not-leak'});
 function harness(config={}){
  return createService({
+  publicOnly:config.publicOnly,
   list:async({storeId})=>{
+   config.onList?.();
    if(config.failPrivate&&storeId===privateStore)throw Error('Private store unavailable');
    return {blobs:[blob(storeId===publicStore?'public':'private')],hasMore:false};
   },
@@ -43,7 +45,7 @@ function harness(config={}){
      return {...entryFromDoc(d),review_status:'Approved'};
     });
     const records=config.records||baseline;
-    return {table:{schema_version:1,records,published_records:records,
+    return {table:{schema_version:1,records:config.working||records,published_records:records,
      publication:{status:'Approved',approved_at:'2026-11-12T10:00:00Z'}}};
    }
  });
@@ -84,6 +86,7 @@ test('Explicit mixed-scope evidence is packaged together and passes integrity ch
  assert.deepEqual(new Set(pack.passages.map(p=>p.id)),new Set([publicId,privateId]));
  for(const p of pack.passages){
   const source=pack.source_coverage.find(s=>s.id===p.id);
+  assert.equal(source.source_signature,sourceSignature(metadata(blob(p.access),p.access)));
   assert.equal(p.source_sha256,source.original_file_sha256);
   assert.equal(source.original_file_sha256,createHash('sha256').update(sources[p.access]).digest('hex'));
   assert.match(p.passage_sha256,/^[a-f0-9]{64}$/);
@@ -142,6 +145,7 @@ test('Unified tool list exposes governed operations, including Scanner, with no 
  assert.ok(resp.body.result.tools.every(t=>t.securitySchemes?.[0]?.type==='oauth2'));
  const discovery=resp.body.result.tools.find(t=>t.name==='discover_sources');
  assert.match(discovery.inputSchema.properties.query.description,/20 distinct searchable terms/);
+ assert.deepEqual(discovery.inputSchema.properties.basis.enum,['mixed','keyword','theme']);
  const retrieval=resp.body.result.tools.find(t=>t.name==='retrieve_evidence');
  assert.equal(retrieval.inputSchema.properties.ids.maxItems,12);
 });
@@ -185,6 +189,7 @@ test('Unified endpoint reports the violated input rule before accessing storage'
   ['discover_sources',{query:Array.from({length:21},(_,i)=>'term'+i).join(' ')},
    'QUERY_TOO_MANY_TERMS',/20 distinct searchable terms/],
   ['discover_sources',{query:'governance',limit:31},'LIMIT_RANGE',/1 to 30/],
+  ['discover_sources',{query:'governance',basis:'experimental'},'DISCOVERY_BASIS',/mixed, keyword, theme/],
   ['retrieve_evidence',{query:'governance',ids:[]},'SOURCE_ID_COUNT',/1–12 source IDs/],
   ['retrieve_evidence',{query:'governance',ids:Array.from({length:13},(_,i)=>'public:02-frameworks/guide-'+i+'.html')},'SOURCE_ID_COUNT',/1–12 source IDs/],
   ['retrieve_evidence',{query:'governance',ids:[1]},'SOURCE_ID_TYPE',/must be a string/],
@@ -264,6 +269,50 @@ test('Master Table discovery hints cannot become answer evidence without matchin
  assert.equal(r.delivery_status,'NO_SUPPORTING_EVIDENCE');
  assert.equal(r.evidence,null);
  assert.equal(r.retrieval_quality.verified_absence,false);
+});
+
+test('Discovery separates published keyword and theme matches and preserves the caller scope',async()=>{
+ const pub={...entryFromDoc(metadata(blob('public'),'public')),review_status:'Approved',
+  themes:['workflow redesign'],summary:'Internal editorial note'};
+ const priv={...entryFromDoc(metadata(blob('private'),'private')),review_status:'Approved',
+  key_terms:['workflow redesign']};
+ const config={records:[pub,priv],working:[{...pub,key_terms:['workflow redesign']},priv]};
+ const login=bearer(OAuth.UNIFIED_RESOURCE);
+ const makeHandler=service=>handler.createHandler({service,foresight:{search:async()=>null}});
+ const h=makeHandler(harness(config));
+ const query='workflow redesign';
+ async function discover(fn,basis){
+  const {body}=await rpc(fn,'tools/call',{name:'discover_sources',arguments:{query,basis}},login);
+  assert.equal(body.result.isError,false);
+  return body.result.structuredContent;
+ }
+ const keyword=await discover(h,'keyword');
+ assert.equal(keyword.discovery_basis,'keyword');
+ assert.deepEqual(keyword.candidates.map(c=>[c.id,c.matching_fields]),[[privateId,['key_terms']]]);
+ const theme=await discover(h,'theme');
+ assert.equal(theme.discovery_basis,'theme');
+ assert.deepEqual(theme.candidates.map(c=>[c.id,c.matching_fields]),[[publicId,['themes']]]);
+ assert.doesNotMatch(JSON.stringify(theme),/Internal editorial note|"themes":\[/);
+ const mixed=await discover(h,undefined);
+ assert.equal(mixed.discovery_basis,'mixed');
+ assert.deepEqual(new Set(mixed.candidates.map(c=>c.id)),new Set([publicId,privateId]));
+ const publicOnly=await discover(makeHandler(harness({...config,publicOnly:true})),'keyword');
+ assert.deepEqual(publicOnly.candidates,[]);
+ assert.equal(publicOnly.scope,'public');
+});
+
+test('A source withdrawn after discovery snapshot is rejected at acquisition',async()=>{
+ const records=['public','private'].map(scope=>({
+  ...entryFromDoc(metadata(blob(scope),scope)),review_status:'Approved'
+ }));
+ const h=harness({records,onList:()=>{
+  records[0]={...records[0],review_status:'Obsolete'};
+ }});
+ const result=await h.topic({query:'governance'});
+ assert.ok(result.selected_ids.includes(publicId));
+ assert.equal(result.delivery_status,'BLOCKED');
+ assert.equal(result.evidence,null);
+ assert.ok(result.retrieval_quality.blocking_reasons.includes('UNEXAMINED_SOURCE'));
 });
 
 test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{

@@ -102,6 +102,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
    const source={id:doc.id,title:doc.title,pathname:doc.pathname,
     access:doc.access,document_type:coverage.document_type,
     original_file_sha256:coverage.original_file_sha256,
+    ...(file.source_signature===undefined?{}:{source_signature:file.source_signature}),
     extraction_complete:coverage.extraction_complete,
     examined_pages:coverage.examined_pages??null,total_pages:coverage.total_pages??null,
     ocr_required_pages:coverage.ocr_required_pages||[],

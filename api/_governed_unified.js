@@ -5,8 +5,8 @@ const {list,get}=require('@vercel/blob');
 const {termsOf,evidenceRelevance,MAX_QUERY_LENGTH,MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
 const {validateRequest,validateMode,assembleEvidence}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
-const {discover}=require('./_master_discovery');
-const {readMaster}=require('./_master_table');
+const {discover,validateBasis}=require('./_master_discovery');
+const {readMaster,sourceSignature}=require('./_master_table');
 const governed=require('./_governed_evidence');
 const approval=require('./_approved_sources');
 
@@ -47,7 +47,7 @@ function metadata(blob,scope){
 function createService(deps={}){
  const inventoryCall=deps.list||list;
  const sourceCall=deps.get||get;
- const masterCall=deps.readMaster||readMaster;
+ const masterCall=deps.readMaster||(()=>readMaster({fresh:true}));
  const discoverCall=deps.discover||discover;
  const assembleCall=deps.assembleEvidence||assembleEvidence;
  const scopes=deps.publicOnly?["public"]:SCOPES;
@@ -66,19 +66,20 @@ function createService(deps={}){
   }while(cursor);
   return all;
  }
- async function catalog(){
+ async function catalog(index){
   if(stores.public()===stores.private())throw Error('Public and Private stores must use distinct identifiers');
   // Each configured inventory is mandatory.
   const docs=(await Promise.all(scopes.map(enumerate))).flat();
   const unique=new Map(docs.map(d=>[d.id,d]));
   if(unique.size!==docs.length)throw Error('Duplicate source identifiers in catalog');
-  return approval.authorizedCatalog(docs,masterCall);
+  return approval.approvedDocs(docs,index??await approval.readApprovedIndex(masterCall));
  }
  async function open(doc,{abortSignal}={}){
   if(!doc||!scopes.includes(doc.access)||doc.id!==doc.access+':'+doc.pathname||!allowedPath(doc.pathname))
    throw Error('Invalid source authorization');
-  await approval.requireApprovedSource(doc,masterCall);
-  return sourceCall(doc.pathname,{access:doc.access,storeId:stores[doc.access](),...(abortSignal?{abortSignal}:{})},doc);
+  const approved=await approval.requireApprovedSource(doc,masterCall);
+  const file=await sourceCall(doc.pathname,{access:doc.access,storeId:stores[doc.access](),...(abortSignal?{abortSignal}:{})},doc);
+  return file&&{...file,source_signature:sourceSignature(approved)};
  }
  function scopedDocuments(ids,docs){
   const indexed=new Map(docs.map(d=>[d.id,d]));
@@ -88,15 +89,15 @@ function createService(deps={}){
   if(selected.some(d=>!d))throw new SourceAccessError('Source ID outside current authorized catalog');
   return selected;
  }
- async function locate(query,docs,limit=12,relevance){
+ async function locate(query,docs,limit=12,relevance,{basis,index}={}){
   termsOf(query);
   validateLimit(limit,30);
-  docs=docs??await catalog();
-  const raw=await masterCall();
-  const records=raw?.table?.published_records||raw?.published_records||raw?.table?.records||raw?.records;
-  if(!Array.isArray(records))throw Error('Master Table inventory unavailable');
+  basis=validateBasis(basis);
+  index=index??await approval.readApprovedIndex(masterCall);
+  docs=docs??await catalog(index);
+  const records=[...index.values()];
   const [pub,priv={candidates:[],candidates_found:0,unindexed_count:0,stale_count:0,limitations:[]}]=
-   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),30,records,relevance)));
+   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),30,records,relevance,basis)));
   const candidates=[...pub.candidates,...priv.candidates].sort((a,b)=>
     b.score-a.score||a.id.localeCompare(b.id));
   const totalFound=pub.candidates_found+priv.candidates_found;
@@ -105,6 +106,7 @@ function createService(deps={}){
   const stale=pub.stale_count+priv.stale_count;
   return governed.sanitizedDiscovery({
    query,scope:scopes.join('+'),discovery_method:'published_approved_sources_only',
+   discovery_basis:basis,
    discovery_complete:false,source_eligibility:'PUBLISHED_APPROVED_ONLY',inventory_documents:docs.length,
    candidates_found:totalFound,candidates_returned:returned.length,
    candidates_truncated:totalFound>limit||pub.candidates_truncated||priv.candidates_truncated,
@@ -141,8 +143,9 @@ function createService(deps={}){
  async function topic(args){
   const relevance=evidenceRelevance(args?.query);
   const mode=validateMode(args.mode??undefined);
-  const docs=await catalog();
-  const found=await locate(args.query,docs,30,relevance);
+  const index=await approval.readApprovedIndex(masterCall);
+  const docs=await catalog(index);
+  const found=await locate(args.query,docs,30,relevance,{index});
   const ids=found.candidates.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
   if(!ids.length)return governed.releaseTopic({status:'NO_LEXICAL_CANDIDATES',discovery:found,evidence:null});
   const selected=scopedDocuments(ids,docs);
@@ -159,7 +162,7 @@ function createService(deps={}){
   if(name==='retrieve_topic_evidence')return topic(args);
   if(name==='verify_coverage')return verify(args);
   if(name==='discover_sources'){
-   return locate(args.query,undefined,args.limit,evidenceRelevance(args.query));
+   return locate(args.query,undefined,args.limit,evidenceRelevance(args.query),{basis:args.basis});
   }
   if(name==='list_documents'){
    const limit=args.limit===undefined?100:args.limit;
