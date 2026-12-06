@@ -10,6 +10,7 @@ const legacy=require('../api/mcp-private');
 const oauthApi=require('../api/oauth');
 const {sign:sessionSign}=require('../api/_auth');
 const oldGoverned=require('../api/mcp-governed-private');
+const {releasePackage}=require('../api/_governed_evidence');
 const {createService,metadata}=require('../api/_governed_unified');
 const {sourceSignature,entryFromDoc}=require('../api/_master_table');
 const publicStore=process.env.PUBLIC_BLOB_STORE_ID||process.env.BLOB_STORE_ID||'store_6mg9Vu2ypJJMAwV3';
@@ -167,7 +168,8 @@ test('Unified tool list exposes governed operations, including Scanner, with no 
  const retrieval=resp.body.result.tools.find(t=>t.name==='retrieve_evidence');
  assert.equal(retrieval.inputSchema.properties.ids.maxItems,12);
  const topic=resp.body.result.tools.find(t=>t.name==='retrieve_topic_evidence');
- assert.deepEqual(topic.inputSchema.properties.search_strategy.enum,['mixed','keyword_then_theme']);
+ assert.deepEqual(topic.inputSchema.properties.search_strategy.enum,['mixed','keyword_then_theme','multipart_keyword']);
+ assert.equal(topic.inputSchema.properties.query_parts.maxItems,8);
 });
 test('Scanner retrieval requires the Unified OAuth audience',async()=>{
  const result=await rpc(handler,'tools/call',{
@@ -215,6 +217,9 @@ test('Unified endpoint reports the violated input rule before accessing storage'
   ['retrieve_evidence',{query:'governance',ids:[1]},'SOURCE_ID_TYPE',/must be a string/],
   ['retrieve_evidence',{query:'governance',ids:[privateId,privateId]},'DUPLICATE_SOURCE_IDS',/Remove duplicate IDs/],
   ['retrieve_topic_evidence',{query:'governance',search_strategy:'unknown'},'TOPIC_SEARCH_STRATEGY',/mixed, keyword_then_theme/],
+  ['retrieve_topic_evidence',{query:'governance',search_strategy:'multipart_keyword'},'TOPIC_PART_COUNT',/two to 8/],
+  ['retrieve_topic_evidence',{query:'governance',search_strategy:'multipart_keyword',query_parts:['workflow redesign','redesign Workflow']},'TOPIC_PART_TERMS',/distinct/],
+  ['retrieve_topic_evidence',{query:'governance',query_parts:['policy scope','decision rights']},'TOPIC_PART_STRATEGY',/multipart_keyword/],
   ['retrieve_topic_evidence',{query:'governance',mode:'secret-mode'},'RETRIEVAL_MODE',/focused, comparative, comprehensive/]
  ];
  for(const [name,args,reason,message] of cases){
@@ -423,6 +428,53 @@ test('The theme pass shares the keyword time budget and does not recover an inte
  assert.equal(blocked.delivery_status,'BLOCKED');
  assert.equal(blocked.search_trace.theme_follow_up,'BLOCKED');
  assert.equal(blocked.search_trace.observed_lexical_gap,null);
+});
+
+test('Multipart topic retrieval shares the read budget, tags released passages and locates a remaining gap',async()=>{
+ const entries=[
+  ...Array.from({length:12},(_,i)=>({slug:'ownership-'+i,
+   text:'<p>Decision rights established review and escalation in unit '+i+'.</p>',key_terms:['decision rights']})),
+  {slug:'operational-change',key_terms:['decision rights','measured outcomes','licensing cost'],
+   text:'<h1>Operating model</h1><p>Decision rights were assigned to the operations team.</p>'+
+    '<h2>Results</h2><p>Measured outcomes included a shorter review period.</p>'}
+ ];
+ const opened=[];
+ const service=topicFixture(entries,path=>opened.push(path));
+ const fn=handler.createHandler({service,foresight:{search:async()=>null}});
+ const query='Decision rights, measured outcomes and licensing cost';
+ const args={query,search_strategy:'multipart_keyword',query_parts:['decision rights','measured outcomes','licensing cost']};
+ const {body}=await rpc(fn,'tools/call',{name:'retrieve_topic_evidence',arguments:args},bearer(OAuth.UNIFIED_RESOURCE));
+ assert.equal(body.result.isError,false);
+ const result=body.result.structuredContent;
+ assert.equal(opened.length,12);
+ assert.equal(new Set(opened).size,12);
+ assert.ok(opened.includes('02-frameworks/operational-change.html'));
+ assert.equal(new Set(result.evidence.passages.map(p=>p.source_sha256)).size,8);
+ const [rights,outcomes,cost]=result.search_trace.parts;
+ assert.deepEqual([rights.status,outcomes.status,cost.status],['MATCHING_PASSAGES','MATCHING_PASSAGES','NO_MATCHING_PASSAGES']);
+ assert.equal(result.search_trace.first_lexical_gap_part_id,'P3');
+ const byId=new Map(result.evidence.passages.map(p=>[p.passage_id,p]));
+ assert.ok(outcomes.returned_passage_ids.every(id=>byId.get(id).passage.includes('Measured outcomes')));
+ assert.deepEqual(result.discovery.candidates.find(d=>d.pathname.endsWith('/operational-change.html')).part_matches
+  .map(match=>match.part_id).sort(),['P1','P2','P3']);
+ const altered=structuredClone(result.evidence);
+ altered.part_coverage[2].returned_passage_ids=outcomes.returned_passage_ids;
+ assert.ok(releasePackage(altered).retrieval_quality.blocking_reasons.includes('INVALID_PART_COVERAGE'));
+ assert.equal(result.verified_absence,false);
+});
+
+test('Multipart coverage separates passages omitted by the output budget from lexical gaps',async()=>{
+ const topics=['decision rights','service ownership','customer outcomes','platform standards','workforce planning','operating costs','risk reporting'];
+ const entries=topics.map((part,i)=>({slug:'item-'+i,key_terms:[part],text:'<p>The case report described '+part+' in practice.</p>'}));
+ const result=await topicFixture(entries).topic({
+  query:'Evidence on operating changes',search_strategy:'multipart_keyword',query_parts:topics,mode:'focused'
+ });
+ assert.equal(result.evidence.passages.length,6);
+ assert.ok(result.search_trace.parts.slice(0,6).every(part=>part.status==='MATCHING_PASSAGES'));
+ assert.equal(result.search_trace.parts[6].status,'MATCHES_OMITTED');
+ assert.equal(result.search_trace.parts[6].matching_passages_found,1);
+ assert.deepEqual(result.search_trace.parts[6].returned_passage_ids,[]);
+ assert.equal(result.search_trace.first_lexical_gap_part_id,null);
 });
 
 test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{

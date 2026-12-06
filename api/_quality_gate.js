@@ -2,6 +2,7 @@
 // Deterministic retrieval-integrity gate. PASS never asserts factual correctness or semantic completeness.
 const {createHash}=require('node:crypto');
 const {MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
+const {partCoverageValid}=require('./_topic_parts');
 const POLICY_VERSION='retrieval-integrity-v2';
 const sha256=s=>createHash('sha256').update(s,'utf8').digest('hex');
 function passageHash(p){
@@ -48,6 +49,8 @@ function evaluateRetrieval(packageData){
     (typeof s.source_signature!=='string'||!/^[a-f0-9]{64}$/.test(s.source_signature))))
   reasons.push('INVALID_SOURCE_VERSION_SCOPE');
  if(passages.some(p=>!citationValid(p,sources)))reasons.push('INVALID_PASSAGE_PROVENANCE');
+ if(packageData.part_coverage!==undefined&&!partCoverageValid(packageData.part_coverage,passages,packageData.matching_segments_found))
+  reasons.push('INVALID_PART_COVERAGE');
  if(passages.length!==packageData.passages_returned)reasons.push('PASSAGE_COUNT_MISMATCH');
  const invalidCoverage=sources.some(s=>{
   if(s.document_type==='pdf')return !Number.isInteger(s.total_pages)||s.total_pages<1||
@@ -69,7 +72,7 @@ function evaluateRetrieval(packageData){
   gates:{
    source_scope:reasons.some(x=>x.includes('SCOPE')||x.includes('COUNT')||x==='UNEXAMINED_SOURCE')?'FAIL':'PASS',
    extraction:sources.some(s=>!s.extraction_complete)?'PARTIAL':reasons.length?'FAIL':'PASS',
-   passage_provenance:reasons.includes('INVALID_PASSAGE_PROVENANCE')?'FAIL':'PASS',
+   passage_provenance:reasons.some(r=>r==='INVALID_PASSAGE_PROVENANCE'||r==='INVALID_PART_COVERAGE')?'FAIL':'PASS',
    original_source_hash:reasons.includes('INVALID_ORIGINAL_SOURCE_HASH')?'FAIL':'PASS',
    bounded_output:packageData.package_truncated?'WARN':'PASS',
    relevance_completeness:'NOT_VERIFIED'

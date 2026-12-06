@@ -7,6 +7,7 @@ const {validateRequest,validateMode,assembleEvidence,TIME_BUDGET_MS,hasAcquisiti
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover,validateBasis}=require('./_master_discovery');
 const {readMaster,sourceSignature}=require('./_master_table');
+const {compileTopicParts,interleavePartCandidates}=require('./_topic_parts');
 const governed=require('./_governed_evidence');
 const approval=require('./_approved_sources');
 
@@ -22,12 +23,17 @@ const GROUPS={
 };
 const SCOPES=['public','private'];
 const MCP_ACQUISITION={maxDocuments:MAX_UNIFIED_DOCUMENTS,concurrency:3};
-const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme']);
+const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme','multipart_keyword']);
 const MAX_TOPIC_CONTRIBUTORS=8;
+const MAX_MULTIPART_CANDIDATES=60;
 function validateTopicStrategy(strategy='mixed'){
  if(!TOPIC_STRATEGIES.includes(strategy))
-  throw new RequestInputError('TOPIC_SEARCH_STRATEGY','Topic search strategy must be one of: mixed, keyword_then_theme.');
+  throw new RequestInputError('TOPIC_SEARCH_STRATEGY',`Topic search strategy must be one of: ${TOPIC_STRATEGIES.join(', ')}.`);
  return strategy;
+}
+function validateTopicParts(strategy,queries){
+ if(strategy==='multipart_keyword')return compileTopicParts(queries);
+ if(queries!==undefined)throw new RequestInputError('TOPIC_PART_STRATEGY','Query parts require the multipart_keyword strategy.');
 }
 function releaseTopicPass({discovery,evidence,excludedCount,timeLimited}){
  if(!evidence){
@@ -178,6 +184,10 @@ function createService(deps={}){
  async function topicPass({query,mode,relevance,index,docs},
   {basis='mixed',exclude=new Set(),deadline=Infinity,uniqueSourceLimit=Infinity}={}){
   const discovery=await locate(query,docs,30,relevance,{index,basis});
+  return acquireTopicCandidates({query,mode,relevance,docs},discovery,{exclude,deadline,uniqueSourceLimit});
+ }
+ async function acquireTopicCandidates({query,mode,relevance,docs},discovery,
+  {exclude=new Set(),deadline,uniqueSourceLimit,parts}){
   const eligible=discovery.candidates.filter(d=>!exclude.has(d.id));
   const ids=eligible.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
   const timeLimited=ids.length>0&&!hasAcquisitionTime(deadline);
@@ -186,13 +196,54 @@ function createService(deps={}){
   if(!ids.length||timeLimited)return pass;
   const selected=scopedDocuments(ids,docs);
   pass.evidence=await assembleCall({query,mode,ids},selected,open,{
-   ...MCP_ACQUISITION,relevance,deadline,uniqueSourceLimit,stopAtDeadline:true
+   ...MCP_ACQUISITION,relevance,deadline,uniqueSourceLimit,parts,stopAtDeadline:true
   });
   return pass;
+ }
+ async function multipartKeyword(context,parts,deadline){
+  const {query,docs,index}=context;
+  const reports=await Promise.all(parts.map(part=>locate(part.query,docs,30,part.relevance,{index,basis:'keyword'})));
+  const pool=interleavePartCandidates(parts,reports);
+  const candidates=pool.slice(0,MAX_MULTIPART_CANDIDATES);
+  const poolTruncated=reports.some(report=>report.candidates_truncated);
+  const publicCount=pool.filter(candidate=>candidate.id.startsWith('public:')).length;
+  const discovery={...reports[0],query,
+   candidates,candidates_found:pool.length,candidates_returned:candidates.length,
+   candidates_truncated:poolTruncated||candidates.length<pool.length,candidate_count_is_lower_bound:poolTruncated,
+   public_candidates:publicCount,private_candidates:pool.length-publicCount,
+   limitations:[...new Set(reports.flatMap(report=>report.limitations))]
+  };
+  const pass=await acquireTopicCandidates(context,discovery,{deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS,parts});
+  const result=releaseTopicPass(pass);
+  const summary=passSummary(pass,result);
+  const inspected=new Set(pass.evidence?.source_coverage.map(source=>source.id));
+  const blocked=result.delivery_status==='BLOCKED';
+  const analyzedParts=parts.map(({part_id,query},i)=>{
+   const report=reports[i];
+   const examined=report.candidates.filter(candidate=>inspected.has(candidate.id)).length;
+   const coverage=blocked?undefined:pass.evidence?.part_coverage?.[i];
+   const passageIds=result.evidence?.part_coverage?.[i]?.returned_passage_ids??[];
+   const discoveryLimited=examined<report.candidates_found;
+   let status='NO_MATCHING_PASSAGES';
+   if(blocked)status='BLOCKED';
+   else if(passageIds.length)status='MATCHING_PASSAGES';
+   else if(coverage?.matching_passages_found)status='MATCHES_OMITTED';
+   else if(discoveryLimited||summary.time_budget_limited||summary.extraction_complete===false||
+      pass.evidence?.source_coverage.some(source=>source.candidate_matches_capped))status='RETRIEVAL_LIMITED';
+   return {part_id,query,status,
+    candidates_found:report.candidates_found,ranked_candidates_inspected:examined,
+    matching_passages_found:blocked?null:coverage?.matching_passages_found??0,returned_passage_ids:passageIds};
+  });
+  return {...result,search_trace:{
+   strategy:'multipart_keyword',max_contributing_documents:MAX_TOPIC_CONTRIBUTORS,
+   time_budget_ms:TIME_BUDGET_MS,keyword:summary,parts:analyzedParts,
+   first_lexical_gap_part_id:analyzedParts.find(part=>part.status==='NO_MATCHING_PASSAGES')?.part_id??null
+  }};
  }
  async function topic(args){
   const relevance=evidenceRelevance(args?.query);
   const strategy=validateTopicStrategy(args.search_strategy);
+  const parts=validateTopicParts(strategy,args.query_parts);
   const mode=validateMode(args.mode??(strategy==='mixed'?'focused':'comprehensive'));
   const index=await approval.readApprovedIndex(masterCall);
   const docs=await catalog(index);
@@ -200,6 +251,7 @@ function createService(deps={}){
   if(strategy==='mixed')return releaseTopicPass(await topicPass(context));
 
   const deadline=Date.now()+TIME_BUDGET_MS;
+  if(parts)return multipartKeyword(context,parts,deadline);
   const limits={deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS};
   const keyword=await topicPass(context,{...limits,basis:'keyword'});
   const keywordResult=releaseTopicPass(keyword);
@@ -262,4 +314,4 @@ function createService(deps={}){
  }
  return {execute,catalog,locate,retrieve,topic,verify,open,scopedDocuments};
 }
-module.exports={createService,permitted,metadata,CATS,SCOPES,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy};
+module.exports={createService,permitted,metadata,CATS,SCOPES,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy,validateTopicParts};

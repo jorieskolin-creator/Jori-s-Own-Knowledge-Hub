@@ -4,6 +4,7 @@ const {pdfSegments,htmlSegments,searchSegments,termsOf,MAX_DOCUMENTS}=require('.
 const {evaluateRetrieval,passageHash}=require('./_quality_gate');
 const {RequestInputError}=require('./_request_errors');
 const {scannerJsonSegments}=require('./_scanner_json');
+const {partRelevance}=require('./_topic_parts');
 const MODES=Object.freeze({
  focused:{max_passages:6,per_source:3,max_characters:10000,context:300},
  comparative:{max_passages:10,per_source:4,max_characters:18000,context:400},
@@ -71,12 +72,26 @@ function pick(ranked,config,budget,relevance,maxSources=Infinity){
  }
  return {passages:selected,remaining_character_budget:budget};
 }
+function prioritizeParts(ranked,parts,relevance){
+ const firstByPart=new Map();
+ for(const match of ranked){
+  for(const part of relevance.matchedParts(match.matched_terms)){
+   if(!firstByPart.has(part))firstByPart.set(part,match);
+  }
+  if(firstByPart.size===parts.length)break;
+ }
+ const preferred=new Set(parts.filter(part=>firstByPart.has(part)).map(part=>firstByPart.get(part)));
+ return [...preferred,...ranked.filter(match=>!preferred.has(match))];
+}
 async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocuments=MAX_DOCUMENTS,
- relevance,concurrency=1,stopAtDeadline=false,uniqueSourceLimit=Infinity}={}){
+ relevance,concurrency=1,stopAtDeadline=false,uniqueSourceLimit=Infinity,parts}={}){
  const req=validateRequest(args,maxDocuments),config=MODES[req.mode];
  if(!Array.isArray(docs)||docs.length!==req.ids.length||typeof openFile!=='function')
   throw Error('Authorized document list required');
  if(docs.some((doc,i)=>doc.id!==req.ids[i]))throw Error('Document scope mismatch');
+ if(parts)relevance=partRelevance(parts);
+ const searchQueries=parts?
+  parts.map(part=>part.relevance.terms.join(' ')):[relevance?.terms.join(' ')||req.query];
  const sources=[],candidates=[],failures=[];
  deadline=Math.min(deadline,Date.now()+TIME_BUDGET_MS);
  async function inspect(doc,i){
@@ -89,15 +104,17 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
    const index=doc.scanner_kind?await scannerJsonSegments(file,doc.scanner_kind,doc.scanner_slug,doc.scanner_signal_indexes):
     doc.mime_type==='application/pdf'?await pdfSegments(file,deadline-Date.now()):await htmlSegments(file);
    const coverage=index.coverage;
-   const query=relevance?.terms.join(' ')||req.query;
-   const matches=searchSegments(index.segments,query,1000);
-   const admitted=[];
-   for(const m of matches.matches){
+   const searches=searchQueries.map(query=>searchSegments(index.segments,query,1000));
+   const admitted=new Map();
+   for(const m of searches.flatMap(search=>search.matches)){
     const expanded=expand(m,index.segments,config.context);
     const matched_terms=relevance?relevance.matches(expanded.passage):m.matched_terms;
     if(relevance&&!relevance.accepts(matched_terms))continue;
     const segment=index.segments.find(s=>s.page===m.page&&s.section===m.section&&s.start<=m.start&&s.end>=m.end);
-    admitted.push({id:doc.id,title:doc.title,pathname:doc.pathname,
+    const locator=parts?[m.page,m.section,expanded.start,expanded.end].join('|'):admitted.size;
+    const prior=admitted.get(locator);
+    if(prior&&prior.score>=m.score)continue;
+    admitted.set(locator,{id:doc.id,title:doc.title,pathname:doc.pathname,
      access:doc.access,source_order:i,page:m.page,section:m.section,heading:m.heading,
      ...(segment?.json_pointer?{json_pointer:segment.json_pointer,scanner_context:segment.scanner_context}:{}),
      score:m.score,matched_terms,...expanded});
@@ -111,9 +128,10 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
     ocr_required_pages:coverage.ocr_required_pages||[],
     indexed_sections:coverage.indexed_sections??null,
     indexed_segments:coverage.indexed_segments,
-    matching_segments:relevance?admitted.length:matches.total_matches,candidate_matches_capped:matches.results_truncated,
+    matching_segments:relevance?admitted.size:searches[0].total_matches,
+    candidate_matches_capped:searches.some(search=>search.results_truncated),
     limitations:coverage.limitations||[]};
-   return {source,admitted};
+   return {source,admitted:[...admitted.values()]};
   }catch(_e){
    return {failure:{id:doc.id,reason:'Extraction or indexing failed within the supported limits'}};
   }
@@ -143,7 +161,9 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
   }else if(representative===m.id)remaining.push(m);
   else duplicateSources=true;
  }
- const packaged=pick([...seed,...remaining],config,config.max_characters,relevance,uniqueSourceLimit);
+ const ranked=[...seed,...remaining];
+ const ordered=parts?prioritizeParts(ranked,parts,relevance):ranked;
+ const packaged=pick(ordered,config,config.max_characters,relevance,uniqueSourceLimit);
  const omitted=Math.max(0,candidates.length-packaged.passages.length);
  const candidateCapReached=sources.some(s=>s.candidate_matches_capped);
  const incomplete=failures.length>0||sources.some(s=>!s.extraction_complete);
@@ -180,6 +200,18 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
   evidence_sufficiency:'NOT_ASSESSED',
   limitations
  };
+ if(parts){
+  const rows=new Map(parts.map(part=>[part,{
+   part_id:part.part_id,query:part.query,matching_passages_found:0,returned_passage_ids:[]
+  }]));
+  for(const match of candidates){
+   for(const part of relevance.matchedParts(match.matched_terms))rows.get(part).matching_passages_found++;
+  }
+  for(const passage of result.passages){
+   for(const part of relevance.matchedParts(passage.matched_terms))rows.get(part).returned_passage_ids.push(passage.passage_id);
+  }
+  result.part_coverage=[...rows.values()];
+ }
  result.retrieval_quality=evaluateRetrieval(result);
  return result;
 }
