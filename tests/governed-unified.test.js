@@ -62,7 +62,7 @@ function topicFixture(entries,onOpen=()=>{}){
   publicOnly:true,
   list:async()=>({blobs:collection.map(c=>c.blob)}),
   get:async path=>{
-   onOpen(path);
+   onOpen(path,records);
    const doc=collection.find(c=>c.blob.pathname===path);
    return {size:doc.blob.size,stream:new Blob([doc.text]).stream()};
   },
@@ -168,7 +168,9 @@ test('Unified tool list exposes governed operations, including Scanner, with no 
  const retrieval=resp.body.result.tools.find(t=>t.name==='retrieve_evidence');
  assert.equal(retrieval.inputSchema.properties.ids.maxItems,12);
  const topic=resp.body.result.tools.find(t=>t.name==='retrieve_topic_evidence');
- assert.deepEqual(topic.inputSchema.properties.search_strategy.enum,['mixed','keyword_then_theme','multipart_keyword']);
+ assert.deepEqual(topic.inputSchema.properties.search_strategy.enum,[
+  'mixed','keyword_then_theme','multipart_keyword','multipart_keyword_then_theme'
+ ]);
  assert.equal(topic.inputSchema.properties.query_parts.maxItems,8);
 });
 test('Scanner retrieval requires the Unified OAuth audience',async()=>{
@@ -218,6 +220,7 @@ test('Unified endpoint reports the violated input rule before accessing storage'
   ['retrieve_evidence',{query:'governance',ids:[privateId,privateId]},'DUPLICATE_SOURCE_IDS',/Remove duplicate IDs/],
   ['retrieve_topic_evidence',{query:'governance',search_strategy:'unknown'},'TOPIC_SEARCH_STRATEGY',/mixed, keyword_then_theme/],
   ['retrieve_topic_evidence',{query:'governance',search_strategy:'multipart_keyword'},'TOPIC_PART_COUNT',/two to 8/],
+  ['retrieve_topic_evidence',{query:'governance',search_strategy:'multipart_keyword_then_theme'},'TOPIC_PART_COUNT',/two to 8/],
   ['retrieve_topic_evidence',{query:'governance',search_strategy:'multipart_keyword',query_parts:['workflow redesign','redesign Workflow']},'TOPIC_PART_TERMS',/distinct/],
   ['retrieve_topic_evidence',{query:'governance',query_parts:['policy scope','decision rights']},'TOPIC_PART_STRATEGY',/multipart_keyword/],
   ['retrieve_topic_evidence',{query:'governance',mode:'secret-mode'},'RETRIEVAL_MODE',/focused, comparative, comprehensive/]
@@ -467,7 +470,7 @@ test('Multipart coverage separates passages omitted by the output budget from le
  const topics=['decision rights','service ownership','customer outcomes','platform standards','workforce planning','operating costs','risk reporting'];
  const entries=topics.map((part,i)=>({slug:'item-'+i,key_terms:[part],text:'<p>The case report described '+part+' in practice.</p>'}));
  const result=await topicFixture(entries).topic({
-  query:'Evidence on operating changes',search_strategy:'multipart_keyword',query_parts:topics,mode:'focused'
+  query:'Evidence on operating changes',search_strategy:'multipart_keyword_then_theme',query_parts:topics,mode:'focused'
  });
  assert.equal(result.evidence.passages.length,6);
  assert.ok(result.search_trace.parts.slice(0,6).every(part=>part.status==='MATCHING_PASSAGES'));
@@ -475,6 +478,110 @@ test('Multipart coverage separates passages omitted by the output budget from le
  assert.equal(result.search_trace.parts[6].matching_passages_found,1);
  assert.deepEqual(result.search_trace.parts[6].returned_passage_ids,[]);
  assert.equal(result.search_trace.first_lexical_gap_part_id,null);
+ assert.equal(result.search_trace.theme_follow_up,'NO_ELIGIBLE_GAP');
+ assert.equal(result.search_trace.theme,null);
+});
+
+const themeSearch={
+ query:'Decision rights, measured outcomes, licensing cost and workforce planning',
+ search_strategy:'multipart_keyword_then_theme',
+ query_parts:['decision rights','measured outcomes','licensing cost','workforce planning']
+};
+const rightsDoc={slug:'ownership',key_terms:['decision rights'],
+ text:'<p>Decision rights moved from a central board to service owners.</p>'};
+const licensingDoc={slug:'contract-results',themes:['licensing cost'],
+ text:'<p>Licensing cost decreased after the pilot contracts were consolidated.</p>'};
+test('Multipart theme follow-up targets only the first gap and preserves keyword coverage at the source cap',async()=>{
+ const entries=[
+  ...Array.from({length:7},(_,i)=>({...rightsDoc,slug:'ownership-'+i,
+   text:rightsDoc.text+'<p>Unit '+i+' documented the transition.</p>'})),
+  {slug:'case-results',key_terms:['measured outcomes'],themes:['licensing cost'],
+   text:'<p>Measured outcomes included a shorter review period.</p>'},
+  licensingDoc,
+  {slug:'human-capital',themes:['workforce planning'],text:'<p>Workforce planning was expanded across divisions.</p>'}
+ ];
+ const opened=[];
+ const service=topicFixture(entries,path=>opened.push(path));
+ const fn=handler.createHandler({service,foresight:{search:async()=>null}});
+ const {body}=await rpc(fn,'tools/call',{name:'retrieve_topic_evidence',arguments:themeSearch},bearer(OAuth.UNIFIED_RESOURCE));
+ assert.equal(body.result.isError,false);
+ const result=body.result.structuredContent;
+ assert.equal(result.search_trace.theme_follow_up,'ADDED');
+ assert.equal(result.search_trace.theme.part_id,'P3');
+ assert.equal(result.search_trace.theme.query,'licensing cost');
+ assert.equal(result.search_trace.theme.excluded_previously_attempted,1);
+ assert.deepEqual(result.search_trace.theme.released_source_matches,[{
+  id:'public:02-frameworks/contract-results.html',matching_fields:['themes'],matching_terms:['licensing','cost']
+ }]);
+ assert.equal(opened.length,9);
+ assert.equal(new Set(opened).size,9);
+ assert.ok(!opened.includes('02-frameworks/human-capital.html'));
+ assert.equal(new Set(result.evidence.passages.map(p=>p.source_sha256)).size,7);
+ const allPassages=[...result.evidence.passages,...result.theme_evidence.passages];
+ assert.equal(new Set(allPassages.map(p=>p.source_sha256)).size,8);
+ assert.ok(allPassages.length<=16);
+ assert.ok(allPassages.reduce((used,p)=>used+p.passage.length,0)<=28000);
+ const [rights,outcomes,cost,workforce]=result.search_trace.parts;
+ assert.equal(rights.status,'MATCHING_PASSAGES');
+ assert.equal(outcomes.status,'MATCHING_PASSAGES');
+ assert.equal(cost.keyword_status,'NO_MATCHING_PASSAGES');
+ assert.equal(cost.status,'MATCHING_PASSAGES');
+ assert.deepEqual(cost.theme_passage_ids,result.theme_evidence.passages.map(p=>p.passage_id));
+ assert.deepEqual(cost.returned_passage_ids,[]);
+ assert.equal(workforce.status,'NO_MATCHING_PASSAGES');
+ assert.ok(releasePackage(result.evidence).evidence);
+ assert.ok(releasePackage(result.theme_evidence).evidence);
+});
+
+test('A theme-only match becomes the primary package when keyword retrieval has no evidence',async()=>{
+ const result=await topicFixture([licensingDoc]).topic({
+  ...themeSearch,query_parts:['licensing cost','decision rights']
+ });
+ assert.equal(result.search_trace.evidence_basis,'theme');
+ assert.equal(result.search_trace.theme_follow_up,'ADDED');
+ assert.equal(result.search_trace.theme.part_id,'P1');
+ assert.equal(result.evidence.request.query,'licensing cost');
+ assert.deepEqual(result.search_trace.parts[0].returned_passage_ids,result.evidence.passages.map(p=>p.passage_id));
+ assert.equal(result.theme_evidence,undefined);
+ assert.equal(result.verified_absence,false);
+});
+
+test('Multipart theme follow-up preserves unique keyword coverage when the passage budget is full',async()=>{
+ const topics=['decision rights','service ownership','customer outcomes','platform standards','workforce planning','operating costs'];
+ const entries=topics.map((part,i)=>({slug:'item-'+i,key_terms:[part],text:'<p>The case report described '+part+' in practice.</p>'}));
+ const result=await topicFixture([...entries,licensingDoc]).topic({
+  query:themeSearch.query,search_strategy:themeSearch.search_strategy,query_parts:[...topics,'licensing cost'],mode:'focused'
+ });
+ assert.equal(result.search_trace.theme_follow_up,'OUTPUT_LIMIT');
+ assert.equal(result.search_trace.theme.inspected_documents,1);
+ assert.equal(result.search_trace.theme.matching_passages_found,1);
+ assert.equal(result.search_trace.theme.returned_passages,0);
+ assert.equal(result.theme_evidence,undefined);
+ assert.equal(result.evidence.passages.length,6);
+ assert.ok(result.search_trace.parts.slice(0,6).every(part=>part.status==='MATCHING_PASSAGES'));
+ assert.equal(result.search_trace.parts[6].status,'MATCHES_OMITTED');
+});
+
+test('Multipart theme follow-up rechecks the published approval of earlier keyword sources',async()=>{
+ const service=topicFixture([rightsDoc,licensingDoc],(path,records)=>{
+  if(path.endsWith('/contract-results.html'))records[0]={...records[0],review_status:'Obsolete'};
+ });
+ const args={...themeSearch,query_parts:['decision rights','licensing cost']};
+ await assert.rejects(()=>service.topic(args),{message:'Source approval changed during multipart retrieval'});
+});
+
+test('A blocked theme acquisition keeps the previously supported keyword parts',async()=>{
+ const service=topicFixture([rightsDoc,licensingDoc],path=>{
+  if(path.endsWith('/contract-results.html'))throw Error('Source unavailable');
+ });
+ const result=await service.topic({...themeSearch,query_parts:['decision rights','licensing cost']});
+ assert.equal(result.search_trace.theme_follow_up,'BLOCKED');
+ assert.equal(result.search_trace.theme.returned_passages,0);
+ assert.equal(result.search_trace.evidence_basis,'keyword');
+ assert.equal(result.search_trace.parts[0].status,'MATCHING_PASSAGES');
+ assert.equal(result.search_trace.parts[1].status,'NO_MATCHING_PASSAGES');
+ assert.equal(result.theme_evidence,undefined);
+ assert.ok(releasePackage(result.evidence).evidence);
 });
 
 test('Deeper Unified topic and exact-ID retrieval read up to twelve sources and exclude weak passages',async t=>{

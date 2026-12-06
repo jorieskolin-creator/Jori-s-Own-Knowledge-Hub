@@ -8,6 +8,7 @@ const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover,validateBasis}=require('./_master_discovery');
 const {readMaster,sourceSignature}=require('./_master_table');
 const {compileTopicParts,interleavePartCandidates}=require('./_topic_parts');
+const {allocateMultipartEvidence}=require('./_multipart_theme');
 const governed=require('./_governed_evidence');
 const approval=require('./_approved_sources');
 
@@ -23,7 +24,7 @@ const GROUPS={
 };
 const SCOPES=['public','private'];
 const MCP_ACQUISITION={maxDocuments:MAX_UNIFIED_DOCUMENTS,concurrency:3};
-const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme','multipart_keyword']);
+const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme','multipart_keyword','multipart_keyword_then_theme']);
 const MAX_TOPIC_CONTRIBUTORS=8;
 const MAX_MULTIPART_CANDIDATES=60;
 function validateTopicStrategy(strategy='mixed'){
@@ -32,8 +33,8 @@ function validateTopicStrategy(strategy='mixed'){
  return strategy;
 }
 function validateTopicParts(strategy,queries){
- if(strategy==='multipart_keyword')return compileTopicParts(queries);
- if(queries!==undefined)throw new RequestInputError('TOPIC_PART_STRATEGY','Query parts require the multipart_keyword strategy.');
+ if(strategy==='multipart_keyword'||strategy==='multipart_keyword_then_theme')return compileTopicParts(queries);
+ if(queries!==undefined)throw new RequestInputError('TOPIC_PART_STRATEGY','Query parts require multipart_keyword or multipart_keyword_then_theme.');
 }
 function releaseTopicPass({discovery,evidence,excludedCount,timeLimited}){
  if(!evidence){
@@ -200,7 +201,7 @@ function createService(deps={}){
   });
   return pass;
  }
- async function multipartKeyword(context,parts,deadline){
+ async function multipartTopic(context,parts,deadline,strategy){
   const {query,docs,index}=context;
   const reports=await Promise.all(parts.map(part=>locate(part.query,docs,30,part.relevance,{index,basis:'keyword'})));
   const pool=interleavePartCandidates(parts,reports);
@@ -234,11 +235,72 @@ function createService(deps={}){
     candidates_found:report.candidates_found,ranked_candidates_inspected:examined,
     matching_passages_found:blocked?null:coverage?.matching_passages_found??0,returned_passage_ids:passageIds};
   });
-  return {...result,search_trace:{
-   strategy:'multipart_keyword',max_contributing_documents:MAX_TOPIC_CONTRIBUTORS,
+  const gapId=analyzedParts.find(part=>part.status==='NO_MATCHING_PASSAGES')?.part_id??null;
+  const trace={
+   strategy,max_contributing_documents:MAX_TOPIC_CONTRIBUTORS,
    time_budget_ms:TIME_BUDGET_MS,keyword:summary,parts:analyzedParts,
-   first_lexical_gap_part_id:analyzedParts.find(part=>part.status==='NO_MATCHING_PASSAGES')?.part_id??null
-  }};
+   first_lexical_gap_part_id:gapId
+  };
+  if(strategy==='multipart_keyword')return {...result,search_trace:trace};
+  if(!gapId||!hasAcquisitionTime(deadline))return {...result,search_trace:{...trace,
+   evidence_basis:result.evidence?'keyword':null,
+   theme_follow_up:blocked?'BLOCKED':gapId?'TIME_BUDGET':'NO_ELIGIBLE_GAP',theme:null}};
+  const target=parts.find(part=>part.part_id===gapId);
+  return followMultipartGap(context,parts,target,pass,result,trace,deadline);
+ }
+ async function followMultipartGap(context,parts,target,keywordPass,keywordResult,trace,deadline){
+  const {query,relevance,part_id}=target;
+  const exclude=new Set(keywordPass.evidence?.request.requested_document_ids??[]);
+  const themePass=await topicPass({...context,query,relevance},{
+   basis:'theme',exclude,deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS
+  });
+  let themeResult=releaseTopicPass(themePass);
+  let followUp=themePass.timeLimited?'TIME_BUDGET':themeResult.delivery_status;
+  if(themeResult.evidence){
+   const allocation=allocateMultipartEvidence(keywordPass.evidence,themeResult.evidence,context.mode,MAX_TOPIC_CONTRIBUTORS);
+   followUp=allocation.status;
+   if(allocation.status==='ADDED'){
+    const retainedKeyword=allocation.keyword&&governed.releasePackage(allocation.keyword);
+    const retainedTheme=governed.releasePackage(allocation.theme);
+    if((retainedKeyword&&!retainedKeyword.evidence)||!retainedTheme.evidence)followUp='BLOCKED';
+    else{
+     if(retainedKeyword)keywordResult={...keywordResult,...retainedKeyword};
+     themeResult={...themeResult,...retainedTheme};
+    }
+   }
+  }
+  const supplemental=followUp==='ADDED'?themeResult.evidence:null;
+  const themeIsPrimary=!keywordResult.evidence&&(!!supplemental||themeResult.delivery_status==='BLOCKED');
+  const primary=themeIsPrimary?themeResult:keywordResult;
+  const themeEvidence=themeIsPrimary?null:supplemental;
+  const returned=[primary.evidence,themeEvidence].filter(Boolean);
+  if(returned.length){
+   // The follow-up can outlast the first approval snapshot. Check before releasing either package.
+   const current=await approval.readApprovedIndex(masterCall);
+   const ids=returned.flatMap(pack=>pack.request.requested_document_ids);
+   if(scopedDocuments(ids,context.docs).some(doc=>!approval.isApproved(doc,current)))
+    throw new SourceAccessError('Source approval changed during multipart retrieval');
+  }
+  const themeSources=new Set(supplemental?.passages.map(p=>p.id));
+  const themeSummary={...passSummary(themePass,{...themeResult,evidence:supplemental}),part_id,query,
+   matching_passages_found:followUp==='BLOCKED'?null:themePass.evidence?.matching_segments_found??0,
+   released_source_matches:themePass.discovery.candidates.filter(candidate=>themeSources.has(candidate.id))
+    .map(({id,matching_fields,matching_terms})=>({id,matching_fields,matching_terms}))};
+  const analyzedParts=trace.parts.map((row,i)=>{
+   const relevance=parts[i].relevance;
+   const matchingThemeIds=(supplemental?.passages??[]).filter(p=>relevance.accepts(relevance.matches(p.passage))).map(p=>p.passage_id);
+   const passageIds=themeIsPrimary?matchingThemeIds:keywordResult.evidence?.part_coverage[i].returned_passage_ids??[];
+   const themePassageIds=themeEvidence?matchingThemeIds:[];
+   let status=row.status;
+   if(passageIds.length||themePassageIds.length)status='MATCHING_PASSAGES';
+   else if(row.part_id===part_id&&followUp==='OUTPUT_LIMIT')status='MATCHES_OMITTED';
+   return {...row,keyword_status:row.status,status,
+    returned_passage_ids:passageIds,theme_passage_ids:themePassageIds};
+  });
+  return {...primary,...(themeEvidence?{theme_evidence:themeEvidence}:{}),search_trace:{...trace,
+   evidence_basis:primary.evidence?(themeIsPrimary?'theme':'keyword'):null,
+   keyword:{...trace.keyword,returned_passages:keywordResult.evidence?.passages_returned??0},
+   theme_follow_up:followUp,theme:themeSummary,parts:analyzedParts}};
  }
  async function topic(args){
   const relevance=evidenceRelevance(args?.query);
@@ -251,7 +313,7 @@ function createService(deps={}){
   if(strategy==='mixed')return releaseTopicPass(await topicPass(context));
 
   const deadline=Date.now()+TIME_BUDGET_MS;
-  if(parts)return multipartKeyword(context,parts,deadline);
+  if(parts)return multipartTopic(context,parts,deadline,strategy);
   const limits={deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS};
   const keyword=await topicPass(context,{...limits,basis:'keyword'});
   const keywordResult=releaseTopicPass(keyword);
