@@ -197,6 +197,11 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         },
+        "source_signature": {
+          "description": "Master Table inventory version used to authorize the read, when available. The file hash identifies the examined bytes.",
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
         "extraction_complete": {
           "type": "boolean"
         },

@@ -10,6 +10,9 @@ const MODES=Object.freeze({
  comprehensive:{max_passages:16,per_source:6,max_characters:28000,context:550}
 });
 const TIME_BUDGET_MS=24000;
+function hasAcquisitionTime(deadline){
+ return Date.now()+1000<deadline;
+}
 function validateMode(mode='focused'){
  if(typeof mode!=='string'||!Object.prototype.hasOwnProperty.call(MODES,mode))
   throw new RequestInputError('RETRIEVAL_MODE',`Mode must be one of: ${Object.keys(MODES).join(', ')}.`);
@@ -45,12 +48,12 @@ function expand(match,segments,context){
   context_complete:from===0&&from+passage.length===base.text.length,
   source_verified:base.text.slice(from,from+passage.length)===passage&&base.start+from>=0};
 }
-function pick(ranked,config,budget,relevance){
+function pick(ranked,config,budget,relevance,maxSources=Infinity){
  const selected=[],bySource=new Map(),ranges=new Map();
  for(const match of ranked){
   if(selected.length>=config.max_passages||budget<=0)break;
   const count=bySource.get(match.id)||0;
-  if(count>=config.per_source)continue;
+  if(count>=config.per_source||(!count&&bySource.size>=maxSources))continue;
   const pos=match.page!==null?'p:'+match.page:'s:'+match.section;
   const key=match.id+'|'+pos;
   const already=ranges.get(key)||[];
@@ -69,7 +72,7 @@ function pick(ranked,config,budget,relevance){
  return {passages:selected,remaining_character_budget:budget};
 }
 async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocuments=MAX_DOCUMENTS,
- relevance,concurrency=1,stopAtDeadline=false}={}){
+ relevance,concurrency=1,stopAtDeadline=false,uniqueSourceLimit=Infinity}={}){
  const req=validateRequest(args,maxDocuments),config=MODES[req.mode];
  if(!Array.isArray(docs)||docs.length!==req.ids.length||typeof openFile!=='function')
   throw Error('Authorized document list required');
@@ -77,7 +80,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  const sources=[],candidates=[],failures=[];
  deadline=Math.min(deadline,Date.now()+TIME_BUDGET_MS);
  async function inspect(doc,i){
-  if(Date.now()+1000>=deadline){
+  if(!hasAcquisitionTime(deadline)){
    return {failure:{id:doc.id,reason:'Time budget exhausted before examination'}};
   }
   try{
@@ -102,6 +105,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
    const source={id:doc.id,title:doc.title,pathname:doc.pathname,
     access:doc.access,document_type:coverage.document_type,
     original_file_sha256:coverage.original_file_sha256,
+    ...(file.source_signature===undefined?{}:{source_signature:file.source_signature}),
     extraction_complete:coverage.extraction_complete,
     examined_pages:coverage.examined_pages??null,total_pages:coverage.total_pages??null,
     ocr_required_pages:coverage.ocr_required_pages||[],
@@ -116,7 +120,7 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  }
  let attempted=0;
  for(let i=0;i<docs.length;i+=concurrency){
-  if(i&&stopAtDeadline&&Date.now()+1000>=deadline)break;
+  if(i&&stopAtDeadline&&!hasAcquisitionTime(deadline))break;
   const batch=docs.slice(i,i+concurrency);
   const inspected=await Promise.all(batch.map((doc,offset)=>inspect(doc,i+offset)));
   for(const item of inspected){
@@ -126,12 +130,20 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
   attempted+=batch.length;
  }
  candidates.sort(orderMatches);
+ const sourceHashes=new Map(sources.map(s=>[s.id,s.original_file_sha256]));
  // Round one: establish fair representation of relevant sources before filling by score.
- const seed=[],remaining=[],seen=new Set();
+ const seed=[],remaining=[],representatives=new Map();
+ let duplicateSources=false;
  for(const m of candidates){
-  if(!seen.has(m.id)){seed.push(m);seen.add(m.id)}else remaining.push(m);
+  const identity=Number.isFinite(uniqueSourceLimit)?sourceHashes.get(m.id):m.id;
+  const representative=representatives.get(identity);
+  if(!representative){
+   representatives.set(identity,m.id);
+   seed.push(m);
+  }else if(representative===m.id)remaining.push(m);
+  else duplicateSources=true;
  }
- const packaged=pick([...seed,...remaining],config,config.max_characters,relevance);
+ const packaged=pick([...seed,...remaining],config,config.max_characters,relevance,uniqueSourceLimit);
  const omitted=Math.max(0,candidates.length-packaged.passages.length);
  const candidateCapReached=sources.some(s=>s.candidate_matches_capped);
  const incomplete=failures.length>0||sources.some(s=>!s.extraction_complete);
@@ -143,9 +155,10 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  if(incomplete)limitations.push('One or more documents or pages could not be fully examined.');
  if(attempted<docs.length)limitations.push('The time budget limited the number of candidates selected for examination.');
  if(relevance)limitations.push('Only passages with enough whole-word overlap with the query were admitted. Use only those passages as support. If they do not answer the question, report the gap.');
+ if(duplicateSources)limitations.push('Content with the same original file hash is represented by one copy.');
+ if(seed.length>uniqueSourceLimit)limitations.push('The contributing document limit excluded additional matching sources.');
  if(omitted)limitations.push('Additional matching passages were withheld by package limits.');
  if(candidateCapReached)limitations.push('Candidate match enumeration was capped within at least one source.');
- const sourceHashes=new Map(sources.map(s=>[s.id,s.original_file_sha256]));
  const result={
   schema_version:1,
   request:{query:req.query,mode:req.mode,requested_document_ids:req.ids.slice(0,attempted)},
@@ -170,4 +183,4 @@ async function assembleEvidence(args,docs,openFile,{deadline=Infinity,maxDocumen
  result.retrieval_quality=evaluateRetrieval(result);
  return result;
 }
-module.exports={assembleEvidence,validateRequest,validateMode,MODES,pick,expand};
+module.exports={assembleEvidence,validateRequest,validateMode,MODES,pick,expand,TIME_BUDGET_MS,hasAcquisitionTime};

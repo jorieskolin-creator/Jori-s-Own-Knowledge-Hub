@@ -44,6 +44,9 @@ function evaluateRetrieval(packageData){
     sources.some(s=>!requested.includes(s.id))||failures.some(f=>!requested.includes(f.id)))
   reasons.push('SOURCE_SCOPE_MISMATCH');
  if(sources.some(s=>!/^[a-f0-9]{64}$/.test(s.original_file_sha256||'')))reasons.push('INVALID_ORIGINAL_SOURCE_HASH');
+ if(sources.some(s=>s.source_signature!==undefined&&
+    (typeof s.source_signature!=='string'||!/^[a-f0-9]{64}$/.test(s.source_signature))))
+  reasons.push('INVALID_SOURCE_VERSION_SCOPE');
  if(passages.some(p=>!citationValid(p,sources)))reasons.push('INVALID_PASSAGE_PROVENANCE');
  if(passages.length!==packageData.passages_returned)reasons.push('PASSAGE_COUNT_MISMATCH');
  const invalidCoverage=sources.some(s=>{

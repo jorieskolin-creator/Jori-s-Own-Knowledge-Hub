@@ -1,10 +1,11 @@
 'use strict';
 // Unified, OAuth-scoped, evidence-only MCP. No full-document operations exist here.
 const OAuth=require('./_oauth');
-const {createService}=require('./_governed_unified');
+const {createService,TOPIC_STRATEGIES,MAX_TOPIC_CONTRIBUTORS,validateTopicStrategy}=require('./_governed_unified');
 const governed=require('./_governed_evidence');
 const {MAX_QUERY_LENGTH,MAX_QUERY_TERMS,MAX_UNIFIED_DOCUMENTS,evidenceRelevance}=require('./_content_search');
 const {MODES,validateMode}=require('./_evidence_package');
+const {DISCOVERY_BASES}=require('./_master_discovery');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {createScannerService}=require('./_scanner_service');
 const {foresightSearch,PRECEDENCE}=require('./_foresight_search');
@@ -29,11 +30,13 @@ const TOOLS=[
  tool('get_document_metadata','Retrieve metadata for an Approved Public or Private source ID only; never returns its document body.',
   {id:ID},['id']),
  tool('discover_sources','Rank Approved Hub documents and report matching Scanner Foresight signals separately. '+QUERY_GUIDANCE,
-  {query:QUERY,limit:{type:'integer',minimum:1,maximum:30}},['query']),
+  {query:QUERY,limit:{type:'integer',minimum:1,maximum:30},
+   basis:{type:'string',enum:DISCOVERY_BASES,description:'Hub metadata matching: mixed (default), keyword (title, key terms and summary), or theme (published themes only). Results are discovery hints.'}},['query']),
  tool('retrieve_evidence',`Acquire bounded Evidence Packages from 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private IDs. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
- tool('retrieve_topic_evidence',`Examine up to ${MAX_UNIFIED_DOCUMENTS} eligible, matching Approved Hub documents. Scanner Foresight evidence is returned separately in foresight.evidence_packages. Follow the reported Tier 1 source precedence. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
-  {query:QUERY,mode:MODE},['query']),
+ tool('retrieve_topic_evidence',`Examine up to ${MAX_UNIFIED_DOCUMENTS} eligible, matching Approved Hub documents per pass. Scanner Foresight evidence is returned separately in foresight.evidence_packages. Follow the reported Tier 1 source precedence. `+QUERY_GUIDANCE+SUPPORT_GUIDANCE,
+  {query:QUERY,mode:MODE,search_strategy:{type:'string',enum:TOPIC_STRATEGIES,
+   description:`Use keyword_then_theme for one focused query. It tries Approved titles, keywords and summaries first. If that pass yields no matching passages, it can examine up to ${MAX_UNIFIED_DOCUMENTS} additional documents found by published themes within the shared acquisition deadline. At most ${MAX_TOPIC_CONTRIBUTORS} distinct Hub documents can contribute. Defaults to comprehensive packaging for this strategy. Omit for mixed discovery.`}},['query']),
  tool('verify_coverage',`Recheck deterministic integrity for 1–${MAX_UNIFIED_DOCUMENTS} Approved Public/Private sources and return coverage diagnostics. `+QUERY_GUIDANCE,
   {query:QUERY,ids:IDS,mode:MODE},['query','ids']),
  tool('retrieve_scanner_evidence','Retrieve processed Scanner company or foresight records as governed evidence. Company requires an exact company name. Foresight requires the theme slug. Foresight is general context, not company-specific evidence. '+QUERY_GUIDANCE,
@@ -86,6 +89,7 @@ async function handleUnified(req,res,{service,scanner,foresight}){
    let hub,signals;
    if(withEvidence){
     validateMode(args.mode);
+    validateTopicStrategy(args.search_strategy);
     [hub,signals]=await Promise.all([service.execute(name,args),foresight.search(args.query,{withEvidence:true,relevance})]);
    }else{
     hub=await service.execute(name,args);

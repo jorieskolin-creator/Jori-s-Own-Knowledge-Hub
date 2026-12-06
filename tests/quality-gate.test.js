@@ -24,6 +24,8 @@ test('Complete selected-scope source passages pass integrity gate without assert
  assert.equal(result.passages[0].source_sha256,result.source_coverage[0].original_file_sha256);
  assert.equal(result.passages[0].passage_sha256,
    sha256(id+'||1|'+result.passages[0].start+'|'+result.passages[0].passage));
+ result.source_coverage[0].source_signature='invalid-version';
+ assert.ok(evaluateRetrieval(result).blocking_reasons.includes('INVALID_SOURCE_VERSION_SCOPE'));
 });
 test('No lexical matches returns WARN and does not verify absence',async()=>{
  const id='private:test.html';
