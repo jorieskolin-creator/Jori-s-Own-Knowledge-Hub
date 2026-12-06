@@ -2,13 +2,15 @@
 // Governed unified Public + Private evidence service. All retrieval is deterministic,
 // scoped to current inventory and independently gated before returned text is released.
 const {list,get}=require('@vercel/blob');
+const {performance}=require('node:perf_hooks');
 const {termsOf,evidenceRelevance,MAX_QUERY_LENGTH,MAX_UNIFIED_DOCUMENTS}=require('./_content_search');
-const {validateRequest,validateMode,assembleEvidence,TIME_BUDGET_MS,hasAcquisitionTime}=require('./_evidence_package');
+const {validateRequest,validateMode,assembleEvidence,MODES,TIME_BUDGET_MS,hasAcquisitionTime}=require('./_evidence_package');
 const {RequestInputError,SourceAccessError}=require('./_request_errors');
 const {discover,validateBasis}=require('./_master_discovery');
 const {readMaster,sourceSignature}=require('./_master_table');
 const {compileTopicParts,interleavePartCandidates}=require('./_topic_parts');
 const {allocateMultipartEvidence}=require('./_multipart_theme');
+const {elapsedMs,catalogRevision,passSummary,outputSummary}=require('./_retrieval_measurements');
 const governed=require('./_governed_evidence');
 const approval=require('./_approved_sources');
 
@@ -26,6 +28,7 @@ const SCOPES=['public','private'];
 const MCP_ACQUISITION={maxDocuments:MAX_UNIFIED_DOCUMENTS,concurrency:3};
 const TOPIC_STRATEGIES=Object.freeze(['mixed','keyword_then_theme','multipart_keyword','multipart_keyword_then_theme']);
 const MAX_TOPIC_CONTRIBUTORS=8;
+const MAX_QUERY_CANDIDATES=30;
 const MAX_MULTIPART_CANDIDATES=60;
 function validateTopicStrategy(strategy='mixed'){
  if(!TOPIC_STRATEGIES.includes(strategy))
@@ -48,21 +51,6 @@ function releaseTopicPass({discovery,evidence,excludedCount,timeLimited}){
   selected_ids:evidence.request.requested_document_ids,additional_candidates_not_examined:omitted,
   discovery_coverage_status:omitted||discovery.unindexed_count||discovery.stale_count?'WARN':'CANDIDATES_EXAMINED',
   verified_absence:false});
-}
-function passSummary(pass,result){
- const {discovery,evidence,selectedCount,excludedCount,timeLimited}=pass;
- const attempted=evidence?.requested_source_count??0;
- return {
-  basis:discovery.discovery_basis,candidates_found:discovery.candidates_found,
-  candidate_pool_limited:discovery.candidates_truncated,
-  excluded_previously_attempted:excludedCount,selected_documents:selectedCount,
-  attempted_documents:attempted,inspected_documents:evidence?.inspected_source_count??0,
-  time_budget_limited:timeLimited||attempted<selectedCount,
-  extraction_complete:evidence?.source_extraction_complete??null,
-  passage_output_limited:evidence?.package_truncated??false,
-  returned_passages:result.evidence?.passages_returned??0,
-  delivery_status:result.delivery_status
- };
 }
 function validateLimit(limit,maximum){
  if(!Number.isInteger(limit)||limit<1||limit>maximum)
@@ -133,13 +121,13 @@ function createService(deps={}){
  }
  async function locate(query,docs,limit=12,relevance,{basis,index}={}){
   termsOf(query);
-  validateLimit(limit,30);
+  validateLimit(limit,MAX_QUERY_CANDIDATES);
   basis=validateBasis(basis);
   index=index??await approval.readApprovedIndex(masterCall);
   docs=docs??await catalog(index);
   const records=[...index.values()];
   const [pub,priv={candidates:[],candidates_found:0,unindexed_count:0,stale_count:0,limitations:[]}]=
-   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),30,records,relevance,basis)));
+   await Promise.all(scopes.map(scope=>discoverCall(query,scope,docs.filter(d=>d.access===scope),MAX_QUERY_CANDIDATES,records,relevance,basis)));
   const candidates=[...pub.candidates,...priv.candidates].sort((a,b)=>
     b.score-a.score||a.id.localeCompare(b.id));
   const totalFound=pub.candidates_found+priv.candidates_found;
@@ -184,26 +172,32 @@ function createService(deps={}){
  }
  async function topicPass({query,mode,relevance,index,docs},
   {basis='mixed',exclude=new Set(),deadline=Infinity,uniqueSourceLimit=Infinity}={}){
-  const discovery=await locate(query,docs,30,relevance,{index,basis});
-  return acquireTopicCandidates({query,mode,relevance,docs},discovery,{exclude,deadline,uniqueSourceLimit});
+  const started=performance.now();
+  const discovery=await locate(query,docs,MAX_QUERY_CANDIDATES,relevance,{index,basis});
+  return acquireTopicCandidates({query,mode,relevance,docs},discovery,{
+   exclude,deadline,uniqueSourceLimit,discoveryElapsedMs:elapsedMs(started)
+  });
  }
  async function acquireTopicCandidates({query,mode,relevance,docs},discovery,
-  {exclude=new Set(),deadline,uniqueSourceLimit,parts}){
+  {exclude=new Set(),deadline,uniqueSourceLimit,parts,discoveryElapsedMs}){
   const eligible=discovery.candidates.filter(d=>!exclude.has(d.id));
   const ids=eligible.slice(0,MAX_UNIFIED_DOCUMENTS).map(d=>d.id);
   const timeLimited=ids.length>0&&!hasAcquisitionTime(deadline);
-  const pass={discovery,evidence:null,selectedCount:ids.length,
+  const pass={discovery,evidence:null,selectedCount:ids.length,discoveryElapsedMs,acquisitionElapsedMs:null,
    excludedCount:discovery.candidates.length-eligible.length,timeLimited};
   if(!ids.length||timeLimited)return pass;
   const selected=scopedDocuments(ids,docs);
+  const started=performance.now();
   pass.evidence=await assembleCall({query,mode,ids},selected,open,{
    ...MCP_ACQUISITION,relevance,deadline,uniqueSourceLimit,parts,stopAtDeadline:true
   });
+  pass.acquisitionElapsedMs=elapsedMs(started);
   return pass;
  }
  async function multipartTopic(context,parts,deadline,strategy){
   const {query,docs,index}=context;
-  const reports=await Promise.all(parts.map(part=>locate(part.query,docs,30,part.relevance,{index,basis:'keyword'})));
+  const started=performance.now();
+  const reports=await Promise.all(parts.map(part=>locate(part.query,docs,MAX_QUERY_CANDIDATES,part.relevance,{index,basis:'keyword'})));
   const pool=interleavePartCandidates(parts,reports);
   const candidates=pool.slice(0,MAX_MULTIPART_CANDIDATES);
   const poolTruncated=reports.some(report=>report.candidates_truncated);
@@ -214,7 +208,9 @@ function createService(deps={}){
    public_candidates:publicCount,private_candidates:pool.length-publicCount,
    limitations:[...new Set(reports.flatMap(report=>report.limitations))]
   };
-  const pass=await acquireTopicCandidates(context,discovery,{deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS,parts});
+  const pass=await acquireTopicCandidates(context,discovery,{
+   deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS,parts,discoveryElapsedMs:elapsedMs(started)
+  });
   const result=releaseTopicPass(pass);
   const summary=passSummary(pass,result);
   const inspected=new Set(pass.evidence?.source_coverage.map(source=>source.id));
@@ -282,8 +278,9 @@ function createService(deps={}){
     throw new SourceAccessError('Source approval changed during multipart retrieval');
   }
   const themeSources=new Set(supplemental?.passages.map(p=>p.id));
-  const themeSummary={...passSummary(themePass,{...themeResult,evidence:supplemental}),part_id,query,
-   matching_passages_found:followUp==='BLOCKED'?null:themePass.evidence?.matching_segments_found??0,
+  const themeSummary={...passSummary(themePass,{
+   ...themeResult,evidence:supplemental,delivery_status:followUp==='BLOCKED'?'BLOCKED':themeResult.delivery_status
+  }),part_id,query,
    released_source_matches:themePass.discovery.candidates.filter(candidate=>themeSources.has(candidate.id))
     .map(({id,matching_fields,matching_terms})=>({id,matching_fields,matching_terms}))};
   const analyzedParts=trace.parts.map((row,i)=>{
@@ -299,21 +296,43 @@ function createService(deps={}){
   });
   return {...primary,...(themeEvidence?{theme_evidence:themeEvidence}:{}),search_trace:{...trace,
    evidence_basis:primary.evidence?(themeIsPrimary?'theme':'keyword'):null,
-   keyword:{...trace.keyword,returned_passages:keywordResult.evidence?.passages_returned??0},
+   keyword:passSummary(keywordPass,keywordResult),
    theme_follow_up:followUp,theme:themeSummary,parts:analyzedParts}};
  }
  async function topic(args){
+  const started=performance.now();
   const relevance=evidenceRelevance(args?.query);
   const strategy=validateTopicStrategy(args.search_strategy);
   const parts=validateTopicParts(strategy,args.query_parts);
   const mode=validateMode(args.mode??(strategy==='mixed'?'focused':'comprehensive'));
+  const catalogStarted=performance.now();
   const index=await approval.readApprovedIndex(masterCall);
   const docs=await catalog(index);
+  const revision=catalogRevision(scopes.join('+'),docs,index);
+  const catalogElapsed=elapsedMs(catalogStarted);
   const context={query:args.query,mode,relevance,index,docs};
-  if(strategy==='mixed')return releaseTopicPass(await topicPass(context));
-
   const deadline=Date.now()+TIME_BUDGET_MS;
-  if(parts)return multipartTopic(context,parts,deadline,strategy);
+  let result;
+  if(strategy==='mixed'){
+   const pass=await topicPass(context);
+   const released=releaseTopicPass(pass);
+   result={...released,search_trace:{strategy,mixed:passSummary(pass,released)}};
+  }else if(parts)result=await multipartTopic(context,parts,deadline,strategy);
+  else result=await keywordThenTheme(context,deadline);
+  return {...result,search_trace:{...result.search_trace,measurement:{
+   version:1,catalog_revision:revision,catalog_documents:docs.length,
+   catalog_elapsed_ms:catalogElapsed,hub_elapsed_ms:elapsedMs(started),packaging_mode:mode,
+   limits:{
+    candidates_per_query:MAX_QUERY_CANDIDATES,
+    ranked_candidate_pool:parts?MAX_MULTIPART_CANDIDATES:MAX_QUERY_CANDIDATES,
+    documents_per_pass:MAX_UNIFIED_DOCUMENTS,acquisition_ms:TIME_BUDGET_MS,
+    contributing_documents:strategy==='mixed'?MAX_UNIFIED_DOCUMENTS:MAX_TOPIC_CONTRIBUTORS,
+    output_passages:MODES[mode].max_passages,output_characters:MODES[mode].max_characters
+   },
+   output:outputSummary(result)
+  }}};
+ }
+ async function keywordThenTheme(context,deadline){
   const limits={deadline,uniqueSourceLimit:MAX_TOPIC_CONTRIBUTORS};
   const keyword=await topicPass(context,{...limits,basis:'keyword'});
   const keywordResult=releaseTopicPass(keyword);
@@ -332,7 +351,7 @@ function createService(deps={}){
   }
   const result=theme?.evidence?themeResult:keywordResult;
   return {...result,search_trace:{
-   strategy,observed_lexical_gap:gap,theme_follow_up:followUp,
+   strategy:'keyword_then_theme',observed_lexical_gap:gap,theme_follow_up:followUp,
    max_contributing_documents:MAX_TOPIC_CONTRIBUTORS,
    time_budget_ms:TIME_BUDGET_MS,
    keyword:passSummary(keyword,keywordResult),

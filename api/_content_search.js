@@ -3,7 +3,7 @@
 const {Readable}=require('node:stream');
 const {createHash}=require('node:crypto');
 const {pdfText}=require('./_pdf');
-const {RequestInputError}=require('./_request_errors');
+const {RequestInputError,EvidenceLimitError}=require('./_request_errors');
 const MAX_HTML_BYTES=6*1024*1024;
 const MAX_RESULTS=20;
 const MAX_DOCUMENTS=4;
@@ -59,11 +59,11 @@ function windows(text){
  return spans;
 }
 async function htmlSegments(file){
- if(Number.isFinite(file.size)&&file.size>MAX_HTML_BYTES)throw new RangeError('HTML size exceeds 6 MB');
+ if(Number.isFinite(file.size)&&file.size>MAX_HTML_BYTES)throw new EvidenceLimitError('DOCUMENT_SIZE_LIMIT','HTML size exceeds 6 MB');
  let size=0;const parts=[];
  for await(const p of Readable.fromWeb(file.stream)){
   size+=p.byteLength;
-  if(size>MAX_HTML_BYTES)throw new RangeError('HTML size exceeds 6 MB');
+  if(size>MAX_HTML_BYTES)throw new EvidenceLimitError('DOCUMENT_SIZE_LIMIT','HTML size exceeds 6 MB');
   parts.push(p);
  }
  const originalBytes=Buffer.concat(parts,size);
@@ -75,7 +75,7 @@ async function htmlSegments(file){
  const points=[];let m;
  while((m=heads.exec(cleaned))!==null){
   points.push({offset:m.index,end:heads.lastIndex,level:Number(m[1]),heading:plainHtml(m[2]).slice(0,240)});
-  if(points.length>2000)throw new RangeError('HTML exceeds maximum indexed heading count');
+  if(points.length>2000)throw new EvidenceLimitError('EXTRACTION_STRUCTURE_LIMIT','HTML exceeds maximum indexed heading count');
  }
  const sections=[];
  if(!points.length)sections.push({heading:null,level:null,text:plainHtml(cleaned),section:1});
